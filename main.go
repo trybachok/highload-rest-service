@@ -10,6 +10,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	// Встраивает данные часовых поясов для минимального Docker-образа.
+	_ "time/tzdata"
 
 	"highload-rest-service/handlers"
 	"highload-rest-service/metrics"
@@ -63,6 +65,7 @@ func run() (runError error) {
 	}
 
 	router := mux.NewRouter()
+	router.Use(utils.HTTPRequestLoggingMiddleware)
 	metrics.RegisterRoutes(router)
 	router.Use(rateLimiter.Middleware)
 	userHandler.RegisterRoutes(router)
