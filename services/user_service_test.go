@@ -25,6 +25,22 @@ type userRepositoryStub struct {
 	deleteUserError      error
 }
 
+type noOpAuditService struct{}
+
+func (noOpAuditService) LogUserAction(string, int) {}
+
+type recordingAuditService struct {
+	events []auditEvent
+}
+
+func (service *recordingAuditService) LogUserAction(action string, userID int) {
+	service.events = append(service.events, auditEvent{action: action, userID: userID})
+}
+
+func createUserServiceForTest(userRepository repositories.UserRepository) services.UserService {
+	return services.CreateUserService(userRepository, noOpAuditService{})
+}
+
 func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
 	repository.requestedUserID = userID
 	repository.getUserByIDCallCount++
@@ -84,7 +100,7 @@ func TestListUsers(t *testing.T) {
 		{ID: 1, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
 		{ID: 2, Name: "Иван Петров", Email: "ivan.petrov@example.com"},
 	}
-	userService := services.CreateUserService(&userRepositoryStub{usersToList: expectedUsers})
+	userService := createUserServiceForTest(&userRepositoryStub{usersToList: expectedUsers})
 
 	actualUsers, err := userService.ListUsers(context.Background())
 	if err != nil {
@@ -105,13 +121,67 @@ func TestListUsers(t *testing.T) {
 func TestListUsersReturnsRepositoryError(t *testing.T) {
 	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при получении списка пользователей")
 	expectedError := errors.New("ошибка чтения списка пользователей")
-	userService := services.CreateUserService(&userRepositoryStub{listUsersError: expectedError})
+	userService := createUserServiceForTest(&userRepositoryStub{listUsersError: expectedError})
 
 	_, err := userService.ListUsers(context.Background())
 	if !errors.Is(err, expectedError) {
 		t.Fatalf("ошибка получения списка пользователей = %v, ожидалась ошибка хранилища %v", err, expectedError)
 	}
 	t.Logf("Ошибка хранилища возвращена вызывающему коду: %v", err)
+}
+
+// TestUserServiceLogsSuccessfulCrudActions проверяет аудит успешных операций со списком пользователей.
+func TestUserServiceLogsSuccessfulCrudActions(t *testing.T) {
+	t.Log("Проверяется запись событий аудита после успешного выполнения всех CRUD-операций")
+	const existingUserID = 41
+	userRepository := &userRepositoryStub{
+		usersToList: []models.User{{ID: existingUserID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"}},
+		users: map[int]models.User{
+			existingUserID: {ID: existingUserID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
+		},
+	}
+	auditRecorder := &recordingAuditService{}
+	userService := services.CreateUserService(userRepository, auditRecorder)
+
+	if _, err := userService.ListUsers(context.Background()); err != nil {
+		t.Fatalf("ошибка получения списка пользователей: %v", err)
+	}
+	if _, err := userService.GetUserByID(context.Background(), existingUserID); err != nil {
+		t.Fatalf("ошибка получения пользователя с ID %d: %v", existingUserID, err)
+	}
+	createdUser, err := userService.CreateUser(context.Background(), models.User{
+		Name:  "Иван Петров",
+		Email: "ivan.petrov@example.com",
+	})
+	if err != nil {
+		t.Fatalf("ошибка создания пользователя: %v", err)
+	}
+	if _, err := userService.UpdateUser(context.Background(), existingUserID, models.User{
+		Name:  "Анна Петрова",
+		Email: "anna.petrova@example.com",
+	}); err != nil {
+		t.Fatalf("ошибка обновления пользователя с ID %d: %v", existingUserID, err)
+	}
+	if err := userService.DeleteUser(context.Background(), createdUser.ID); err != nil {
+		t.Fatalf("ошибка удаления пользователя с ID %d: %v", createdUser.ID, err)
+	}
+
+	expectedEvents := []auditEvent{
+		{action: services.AuditActionListUsers, userID: 0},
+		{action: services.AuditActionGetUser, userID: existingUserID},
+		{action: services.AuditActionCreateUser, userID: createdUser.ID},
+		{action: services.AuditActionUpdateUser, userID: existingUserID},
+		{action: services.AuditActionDeleteUser, userID: createdUser.ID},
+	}
+	if len(auditRecorder.events) != len(expectedEvents) {
+		t.Fatalf("записано событий аудита: %d, ожидалось: %d (%+v)", len(auditRecorder.events), len(expectedEvents), expectedEvents)
+	}
+	for index, expectedEvent := range expectedEvents {
+		if actualEvent := auditRecorder.events[index]; actualEvent != expectedEvent {
+			t.Fatalf("событие аудита с индексом %d = %+v, ожидалось %+v", index, actualEvent, expectedEvent)
+		}
+	}
+	t.Logf("Записаны ожидаемые события: LIST, GET, CREATE, UPDATE и DELETE; ID созданного пользователя: %d", createdUser.ID)
 }
 
 // TestGetUserByID проверяет получение пользователя по его идентификатору
@@ -121,7 +191,7 @@ func TestGetUserByID(t *testing.T) {
 	expectedUser := models.User{ID: expectedUserID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
 	userRepository := &userRepositoryStub{storedUser: expectedUser}
 	var repositoryContract repositories.UserRepository = userRepository
-	userService := services.CreateUserService(repositoryContract)
+	userService := createUserServiceForTest(repositoryContract)
 
 	actualUser, err := userService.GetUserByID(context.Background(), expectedUserID)
 	if err != nil {
@@ -145,7 +215,7 @@ func TestGetUserByIDRejectsInvalidID(t *testing.T) {
 	t.Log("Проверяется отклонение нулевого и отрицательного ID при получении пользователя")
 	for _, userID := range []int{0, -1} {
 		t.Run(fmt.Sprintf("ID_%d", userID), func(t *testing.T) {
-			userService := services.CreateUserService(&userRepositoryStub{})
+			userService := createUserServiceForTest(&userRepositoryStub{})
 			_, err := userService.GetUserByID(context.Background(), userID)
 			if !errors.Is(err, services.ErrInvalidUserID) {
 				t.Fatalf("ошибка получения пользователя = %v, ожидалась ErrInvalidUserID", err)
@@ -158,7 +228,7 @@ func TestGetUserByIDRejectsInvalidID(t *testing.T) {
 // TestGetUserByIDReturnsNotFound проверяет преобразование ошибки отсутствующего пользователя.
 func TestGetUserByIDReturnsNotFound(t *testing.T) {
 	t.Log("Проверяется, что сервис сообщает об отсутствии пользователя")
-	userService := services.CreateUserService(&userRepositoryStub{users: map[int]models.User{}})
+	userService := createUserServiceForTest(&userRepositoryStub{users: map[int]models.User{}})
 
 	_, err := userService.GetUserByID(context.Background(), 42)
 	if !errors.Is(err, services.ErrUserNotFound) {
@@ -171,7 +241,7 @@ func TestGetUserByIDReturnsNotFound(t *testing.T) {
 func TestGetUserByIDReturnsRepositoryError(t *testing.T) {
 	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при получении пользователя")
 	expectedError := errors.New("ошибка чтения пользователя")
-	userService := services.CreateUserService(&userRepositoryStub{getUserByIDError: expectedError})
+	userService := createUserServiceForTest(&userRepositoryStub{getUserByIDError: expectedError})
 
 	_, err := userService.GetUserByID(context.Background(), 42)
 	if !errors.Is(err, expectedError) {
@@ -185,7 +255,7 @@ func TestCreateUser(t *testing.T) {
 	t.Log("Проверяется создание пользователя и последующее получение его данных через сервис")
 	userToCreate := models.User{Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
 	userRepository := &userRepositoryStub{}
-	userService := services.CreateUserService(userRepository)
+	userService := createUserServiceForTest(userRepository)
 
 	createdUser, err := userService.CreateUser(context.Background(), userToCreate)
 	if err != nil {
@@ -236,7 +306,7 @@ func TestCreateUserRejectsInvalidUser(t *testing.T) {
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
 			userRepository := &userRepositoryStub{}
-			userService := services.CreateUserService(userRepository)
+			userService := createUserServiceForTest(userRepository)
 
 			_, err := userService.CreateUser(context.Background(), testCase.userToCreate)
 			if !errors.Is(err, testCase.expectedError) {
@@ -255,7 +325,7 @@ func TestCreateUserReturnsRepositoryError(t *testing.T) {
 	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при создании пользователя")
 	expectedError := errors.New("ошибка сохранения пользователя")
 	userRepository := &userRepositoryStub{createUserError: expectedError}
-	userService := services.CreateUserService(userRepository)
+	userService := createUserServiceForTest(userRepository)
 	userToCreate := models.User{Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
 
 	_, err := userService.CreateUser(context.Background(), userToCreate)
@@ -278,7 +348,7 @@ func TestUpdateUser(t *testing.T) {
 			userID: {ID: userID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
 		},
 	}
-	userService := services.CreateUserService(userRepository)
+	userService := createUserServiceForTest(userRepository)
 
 	updatedUser, err := userService.UpdateUser(context.Background(), userID, userToUpdate)
 	if err != nil {
@@ -330,7 +400,7 @@ func TestUpdateUserRejectsInvalidInput(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
-			userService := services.CreateUserService(&userRepositoryStub{})
+			userService := createUserServiceForTest(&userRepositoryStub{})
 			_, err := userService.UpdateUser(context.Background(), testCase.userID, testCase.userToUpdate)
 			if !errors.Is(err, testCase.expectedError) {
 				t.Fatalf("ошибка обновления пользователя = %v, ожидалась %v", err, testCase.expectedError)
@@ -343,7 +413,7 @@ func TestUpdateUserRejectsInvalidInput(t *testing.T) {
 // TestUpdateUserReturnsNotFound проверяет ошибку сервиса при обновлении отсутствующего пользователя.
 func TestUpdateUserReturnsNotFound(t *testing.T) {
 	t.Log("Проверяется ответ сервиса при обновлении пользователя, которого нет в хранилище")
-	userService := services.CreateUserService(&userRepositoryStub{users: map[int]models.User{}})
+	userService := createUserServiceForTest(&userRepositoryStub{users: map[int]models.User{}})
 	userToUpdate := models.User{Name: "Анна Петрова", Email: "anna.petrova@example.com"}
 
 	_, err := userService.UpdateUser(context.Background(), 42, userToUpdate)
@@ -363,7 +433,7 @@ func TestUpdateUserReturnsRepositoryError(t *testing.T) {
 		},
 		updateUserError: expectedError,
 	}
-	userService := services.CreateUserService(userRepository)
+	userService := createUserServiceForTest(userRepository)
 	userToUpdate := models.User{Name: "Анна Петрова", Email: "anna.petrova@example.com"}
 
 	_, err := userService.UpdateUser(context.Background(), 42, userToUpdate)
@@ -382,7 +452,7 @@ func TestDeleteUser(t *testing.T) {
 			userID: {ID: userID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
 		},
 	}
-	userService := services.CreateUserService(userRepository)
+	userService := createUserServiceForTest(userRepository)
 
 	if err := userService.DeleteUser(context.Background(), userID); err != nil {
 		t.Fatalf("ошибка удаления пользователя с ID %d: %v", userID, err)
@@ -399,7 +469,7 @@ func TestDeleteUserRejectsInvalidID(t *testing.T) {
 	t.Log("Проверяется отклонение нулевого и отрицательного ID при удалении")
 	for _, userID := range []int{0, -1} {
 		t.Run(fmt.Sprintf("ID_%d", userID), func(t *testing.T) {
-			userService := services.CreateUserService(&userRepositoryStub{})
+			userService := createUserServiceForTest(&userRepositoryStub{})
 			err := userService.DeleteUser(context.Background(), userID)
 			if !errors.Is(err, services.ErrInvalidUserID) {
 				t.Fatalf("ошибка удаления пользователя = %v, ожидалась ErrInvalidUserID", err)
@@ -412,7 +482,7 @@ func TestDeleteUserRejectsInvalidID(t *testing.T) {
 // TestDeleteUserReturnsNotFound проверяет ошибку сервиса при удалении отсутствующего пользователя.
 func TestDeleteUserReturnsNotFound(t *testing.T) {
 	t.Log("Проверяется ответ сервиса при удалении пользователя, которого нет в хранилище")
-	userService := services.CreateUserService(&userRepositoryStub{users: map[int]models.User{}})
+	userService := createUserServiceForTest(&userRepositoryStub{users: map[int]models.User{}})
 
 	err := userService.DeleteUser(context.Background(), 42)
 	if !errors.Is(err, services.ErrUserNotFound) {
@@ -431,7 +501,7 @@ func TestDeleteUserReturnsRepositoryError(t *testing.T) {
 		},
 		deleteUserError: expectedError,
 	}
-	userService := services.CreateUserService(userRepository)
+	userService := createUserServiceForTest(userRepository)
 
 	err := userService.DeleteUser(context.Background(), 42)
 	if !errors.Is(err, expectedError) {

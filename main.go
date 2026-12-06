@@ -14,6 +14,7 @@ import (
 	"highload-rest-service/handlers"
 	"highload-rest-service/repositories"
 	"highload-rest-service/services"
+	"highload-rest-service/utils"
 
 	"github.com/gorilla/mux"
 )
@@ -34,7 +35,7 @@ func main() {
 	}
 }
 
-func run() error {
+func run() (runError error) {
 	config, err := loadApplicationConfig()
 	if err != nil {
 		return err
@@ -44,9 +45,15 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer closeRepository()
+	defer func() {
+		if closeError := closeRepository(); closeError != nil {
+			runError = errors.Join(runError, fmt.Errorf("не удалось закрыть репозиторий пользователей: %w", closeError))
+		}
+	}()
 
-	userService := services.CreateUserService(userRepository)
+	auditLogger := utils.NewUserActionLogger()
+	auditService := services.CreateAuditService(auditLogger)
+	userService := services.CreateUserService(userRepository, auditService)
 	userHandler := handlers.CreateUserHandler(userService)
 
 	router := mux.NewRouter()

@@ -29,15 +29,24 @@ type UserService interface {
 
 type userService struct {
 	userRepository repositories.UserRepository
+	auditService   AuditService
 }
 
-// CreateUserService создаёт сервис, используя переданный репозиторий пользователей
-func CreateUserService(userRepository repositories.UserRepository) UserService {
-	return &userService{userRepository: userRepository}
+// CreateUserService создаёт сервис пользователей с хранилищем и сервисом аудита.
+func CreateUserService(userRepository repositories.UserRepository, auditService AuditService) UserService {
+	return &userService{
+		userRepository: userRepository,
+		auditService:   auditService,
+	}
 }
 
 func (service *userService) ListUsers(ctx context.Context) ([]models.User, error) {
-	return service.userRepository.ListUsers(ctx)
+	users, err := service.userRepository.ListUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	service.auditService.LogUserAction(AuditActionListUsers, 0)
+	return users, nil
 }
 
 func (service *userService) GetUserByID(ctx context.Context, userID int) (models.User, error) {
@@ -49,6 +58,9 @@ func (service *userService) GetUserByID(ctx context.Context, userID int) (models
 	if errors.Is(err, models.ErrUserNotFound) {
 		return models.User{}, ErrUserNotFound
 	}
+	if err == nil {
+		service.auditService.LogUserAction(AuditActionGetUser, userID)
+	}
 	return user, err
 }
 
@@ -57,7 +69,12 @@ func (service *userService) CreateUser(ctx context.Context, user models.User) (m
 		return models.User{}, err
 	}
 
-	return service.userRepository.CreateUser(ctx, user)
+	createdUser, err := service.userRepository.CreateUser(ctx, user)
+	if err != nil {
+		return models.User{}, err
+	}
+	service.auditService.LogUserAction(AuditActionCreateUser, createdUser.ID)
+	return createdUser, nil
 }
 
 func (service *userService) UpdateUser(ctx context.Context, userID int, user models.User) (models.User, error) {
@@ -72,6 +89,9 @@ func (service *userService) UpdateUser(ctx context.Context, userID int, user mod
 	if errors.Is(err, models.ErrUserNotFound) {
 		return models.User{}, ErrUserNotFound
 	}
+	if err == nil {
+		service.auditService.LogUserAction(AuditActionUpdateUser, updatedUser.ID)
+	}
 	return updatedUser, err
 }
 
@@ -83,6 +103,9 @@ func (service *userService) DeleteUser(ctx context.Context, userID int) error {
 	err := service.userRepository.DeleteUser(ctx, userID)
 	if errors.Is(err, models.ErrUserNotFound) {
 		return ErrUserNotFound
+	}
+	if err == nil {
+		service.auditService.LogUserAction(AuditActionDeleteUser, userID)
 	}
 	return err
 }
