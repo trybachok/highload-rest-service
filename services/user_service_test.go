@@ -17,6 +17,7 @@ type userRepositoryStub struct {
 	storedUser           models.User
 	requestedUserID      int
 	getUserByIDCallCount int
+	getUserByIDError     error
 	users                map[int]models.User
 	createUserError      error
 	createUserCallCount  int
@@ -27,6 +28,9 @@ type userRepositoryStub struct {
 func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
 	repository.requestedUserID = userID
 	repository.getUserByIDCallCount++
+	if repository.getUserByIDError != nil {
+		return models.User{}, repository.getUserByIDError
+	}
 	if user, exists := repository.users[userID]; exists {
 		return user, nil
 	}
@@ -134,6 +138,46 @@ func TestGetUserByID(t *testing.T) {
 		t.Errorf("хранилище получило идентификатор %d, ожидался %d", userRepository.requestedUserID, expectedUserID)
 	}
 	t.Logf("Пользователь с ID %d получен из хранилища", actualUser.ID)
+}
+
+// TestGetUserByIDRejectsInvalidID проверяет отказ сервиса для нулевого и отрицательного ID.
+func TestGetUserByIDRejectsInvalidID(t *testing.T) {
+	t.Log("Проверяется отклонение нулевого и отрицательного ID при получении пользователя")
+	for _, userID := range []int{0, -1} {
+		t.Run(fmt.Sprintf("ID_%d", userID), func(t *testing.T) {
+			userService := services.CreateUserService(&userRepositoryStub{})
+			_, err := userService.GetUserByID(context.Background(), userID)
+			if !errors.Is(err, services.ErrInvalidUserID) {
+				t.Fatalf("ошибка получения пользователя = %v, ожидалась ErrInvalidUserID", err)
+			}
+			t.Logf("ID %d отклонён ожидаемой ошибкой: %v", userID, err)
+		})
+	}
+}
+
+// TestGetUserByIDReturnsNotFound проверяет преобразование ошибки отсутствующего пользователя.
+func TestGetUserByIDReturnsNotFound(t *testing.T) {
+	t.Log("Проверяется, что сервис сообщает об отсутствии пользователя")
+	userService := services.CreateUserService(&userRepositoryStub{users: map[int]models.User{}})
+
+	_, err := userService.GetUserByID(context.Background(), 42)
+	if !errors.Is(err, services.ErrUserNotFound) {
+		t.Fatalf("ошибка получения пользователя = %v, ожидалась ErrUserNotFound", err)
+	}
+	t.Logf("Сервис вернул ошибку отсутствующего пользователя: %v", err)
+}
+
+// TestGetUserByIDReturnsRepositoryError проверяет возврат ошибки хранилища вызывающему коду.
+func TestGetUserByIDReturnsRepositoryError(t *testing.T) {
+	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при получении пользователя")
+	expectedError := errors.New("ошибка чтения пользователя")
+	userService := services.CreateUserService(&userRepositoryStub{getUserByIDError: expectedError})
+
+	_, err := userService.GetUserByID(context.Background(), 42)
+	if !errors.Is(err, expectedError) {
+		t.Fatalf("ошибка получения пользователя = %v, ожидалась ошибка хранилища %v", err, expectedError)
+	}
+	t.Logf("Ошибка хранилища возвращена вызывающему коду: %v", err)
 }
 
 // TestCreateUser проверяет передачу корректных данных в хранилище и возврат созданного пользователя
