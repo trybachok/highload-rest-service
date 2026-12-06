@@ -17,6 +17,7 @@ type userRepositoryStub struct {
 	users                map[int]models.User
 	createUserError      error
 	createUserCallCount  int
+	updateUserError      error
 }
 
 func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
@@ -44,6 +45,14 @@ func (repository *userRepositoryStub) CreateUser(_ context.Context, user models.
 	return user, nil
 }
 func (repository *userRepositoryStub) UpdateUser(_ context.Context, userID int, user models.User) (models.User, error) {
+	if repository.updateUserError != nil {
+		return models.User{}, repository.updateUserError
+	}
+	if _, exists := repository.users[userID]; !exists {
+		return models.User{}, models.ErrUserNotFound
+	}
+	user.ID = userID
+	repository.users[userID] = user
 	return user, nil
 }
 func (repository *userRepositoryStub) DeleteUser(context.Context, int) error { return nil }
@@ -160,4 +169,109 @@ func TestCreateUserReturnsRepositoryError(t *testing.T) {
 		t.Errorf("число вызовов сохранения пользователя: %d, ожидался 1 вызов", userRepository.createUserCallCount)
 	}
 	t.Logf("Ошибка репозитория возвращена вызывающему коду: %v", err)
+}
+
+// TestUpdateUser проверяет обновление пользователя и чтение изменённых данных через сервис.
+func TestUpdateUser(t *testing.T) {
+	t.Log("Проверяется обновление пользователя и последующее получение изменённых данных через сервис")
+	const userID = 42
+	userToUpdate := models.User{Name: "Анна Петрова", Email: "anna.petrova@example.com"}
+	userRepository := &userRepositoryStub{
+		users: map[int]models.User{
+			userID: {ID: userID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
+		},
+	}
+	userService := services.CreateUserService(userRepository)
+
+	updatedUser, err := userService.UpdateUser(context.Background(), userID, userToUpdate)
+	if err != nil {
+		t.Fatalf("ошибка обновления пользователя с ID %d: %v", userID, err)
+	}
+	expectedUser := userToUpdate
+	expectedUser.ID = userID
+	if updatedUser != expectedUser {
+		t.Fatalf("сервис вернул пользователя %+v, ожидался %+v", updatedUser, expectedUser)
+	}
+	actualUser, err := userService.GetUserByID(context.Background(), userID)
+	if err != nil {
+		t.Fatalf("ошибка получения обновлённого пользователя с ID %d: %v", userID, err)
+	}
+	if actualUser != expectedUser {
+		t.Fatalf("получен пользователь %+v, ожидался %+v", actualUser, expectedUser)
+	}
+	t.Logf("Пользователь обновлён и прочитан через сервис: ID=%d, имя=%q, email=%q", actualUser.ID, actualUser.Name, actualUser.Email)
+}
+
+// TestUpdateUserRejectsInvalidInput проверяет отказ при некорректном ID или данных пользователя.
+func TestUpdateUserRejectsInvalidInput(t *testing.T) {
+	t.Log("Проверяется отклонение некорректного ID и данных пользователя при обновлении")
+	testCases := []struct {
+		name          string
+		userID        int
+		userToUpdate  models.User
+		expectedError error
+	}{
+		{
+			name:          "нулевой ID",
+			userID:        0,
+			userToUpdate:  models.User{Name: "Анна Петрова", Email: "anna.petrova@example.com"},
+			expectedError: services.ErrInvalidUserID,
+		},
+		{
+			name:          "имя короче минимальной длины",
+			userID:        42,
+			userToUpdate:  models.User{Name: "А", Email: "anna.petrova@example.com"},
+			expectedError: models.ErrInvalidUser,
+		},
+		{
+			name:          "неверный адрес электронной почты",
+			userID:        42,
+			userToUpdate:  models.User{Name: "Анна Петрова", Email: "не адрес"},
+			expectedError: models.ErrInvalidEmail,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			userService := services.CreateUserService(&userRepositoryStub{})
+			_, err := userService.UpdateUser(context.Background(), testCase.userID, testCase.userToUpdate)
+			if !errors.Is(err, testCase.expectedError) {
+				t.Fatalf("ошибка обновления пользователя = %v, ожидалась %v", err, testCase.expectedError)
+			}
+			t.Logf("Обновление отклонено ожидаемой ошибкой: %v", err)
+		})
+	}
+}
+
+// TestUpdateUserReturnsNotFound проверяет ошибку сервиса при обновлении отсутствующего пользователя.
+func TestUpdateUserReturnsNotFound(t *testing.T) {
+	t.Log("Проверяется ответ сервиса при обновлении пользователя, которого нет в хранилище")
+	userService := services.CreateUserService(&userRepositoryStub{users: map[int]models.User{}})
+	userToUpdate := models.User{Name: "Анна Петрова", Email: "anna.petrova@example.com"}
+
+	_, err := userService.UpdateUser(context.Background(), 42, userToUpdate)
+	if !errors.Is(err, services.ErrUserNotFound) {
+		t.Fatalf("ошибка обновления пользователя = %v, ожидалась ErrUserNotFound", err)
+	}
+	t.Logf("Сервис вернул ошибку отсутствующего пользователя: %v", err)
+}
+
+// TestUpdateUserReturnsRepositoryError проверяет возврат ошибки хранилища при обновлении.
+func TestUpdateUserReturnsRepositoryError(t *testing.T) {
+	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при обновлении пользователя")
+	expectedError := errors.New("ошибка обновления пользователя в хранилище")
+	userRepository := &userRepositoryStub{
+		users: map[int]models.User{
+			42: {ID: 42, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
+		},
+		updateUserError: expectedError,
+	}
+	userService := services.CreateUserService(userRepository)
+	userToUpdate := models.User{Name: "Анна Петрова", Email: "anna.petrova@example.com"}
+
+	_, err := userService.UpdateUser(context.Background(), 42, userToUpdate)
+	if !errors.Is(err, expectedError) {
+		t.Fatalf("ошибка обновления пользователя = %v, ожидалась ошибка хранилища %v", err, expectedError)
+	}
+	t.Logf("Ошибка хранилища возвращена вызывающему коду: %v", err)
 }
