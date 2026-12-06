@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gorilla/mux"
 	"highload-rest-service/models"
+
+	"github.com/gorilla/mux"
 )
 
 type userServiceStub struct {
@@ -36,6 +37,7 @@ func (service *userServiceStub) GetUserByID(_ context.Context, userID int) (mode
 
 // TestUserListRejectsUndocumentedQueryParameters проверяет отклонение параметров, отсутствующих в контракте.
 func TestUserListRejectsUndocumentedQueryParameters(t *testing.T) {
+	t.Log("Проверяется отклонение параметра запроса, которого нет в контракте")
 	userService := &userServiceStub{}
 	router := mux.NewRouter()
 	CreateUserHandler(userService).RegisterRoutes(router)
@@ -48,6 +50,9 @@ func TestUserListRejectsUndocumentedQueryParameters(t *testing.T) {
 	}
 	if userService.listCallCount != 0 {
 		t.Errorf("сервис вызван %d раз для запроса с неизвестным параметром", userService.listCallCount)
+	}
+	if !t.Failed() {
+		t.Logf("Получен HTTP %d; сервис списка не вызван", response.Code)
 	}
 }
 
@@ -95,6 +100,7 @@ func TestUserRoutesMatchCrudContract(t *testing.T) {
 
 	for _, testCase := range requests {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Logf("Проверяется маршрут %s %s; ожидается HTTP %d", testCase.method, testCase.path, testCase.wantStatus)
 			request := httptest.NewRequest(testCase.method, testCase.path, strings.NewReader(testCase.body))
 			if testCase.body != "" {
 				request.Header.Set("Content-Type", "application/json")
@@ -104,11 +110,15 @@ func TestUserRoutesMatchCrudContract(t *testing.T) {
 			if response.Code != testCase.wantStatus {
 				t.Fatalf("HTTP-статус = %d, ожидался %d; ответ: %s", response.Code, testCase.wantStatus, response.Body.String())
 			}
+			t.Logf("Получен ожидаемый HTTP %d", response.Code)
 		})
 	}
 	if userService.getUserCallCount != 1 || userService.createCallCount != 1 || userService.updateCallCount != 1 || userService.deleteCallCount != 1 {
 		t.Errorf("счётчики вызовов сервиса: получение=%d, создание=%d, обновление=%d, удаление=%d",
 			userService.getUserCallCount, userService.createCallCount, userService.updateCallCount, userService.deleteCallCount)
+	}
+	if !t.Failed() {
+		t.Log("Все CRUD-маршруты вернули ожидаемые HTTP-статусы и вызвали соответствующие операции сервиса")
 	}
 }
 
@@ -128,6 +138,7 @@ func TestUserRoutesReturnDocumentedRoutingErrors(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Logf("Проверяется ответ HTTP %d и JSON-описание ошибки", testCase.wantStatus)
 			request := httptest.NewRequest(testCase.method, testCase.path, nil)
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
@@ -143,6 +154,9 @@ func TestUserRoutesReturnDocumentedRoutingErrors(t *testing.T) {
 			}
 			if responseBody["message"] == "" {
 				t.Error("в JSON-ответе отсутствует описание ошибки")
+			}
+			if !t.Failed() {
+				t.Logf("Получен JSON-ответ с описанием ошибки и HTTP %d", response.Code)
 			}
 		})
 	}
@@ -175,6 +189,7 @@ func TestCreateUserRejectsInvalidRequest(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Logf("Проверяется отклонение некорректного запроса с ожидаемым HTTP %d", testCase.wantHTTPStatus)
 			userService := &userServiceStub{}
 			router := mux.NewRouter()
 			CreateUserHandler(userService).RegisterRoutes(router)
@@ -197,12 +212,16 @@ func TestCreateUserRejectsInvalidRequest(t *testing.T) {
 			if responseBody["message"] == "" {
 				t.Error("в JSON-ответе отсутствует описание ошибки")
 			}
+			if !t.Failed() {
+				t.Logf("Запрос отклонён с HTTP %d; сервис создания не вызван", response.Code)
+			}
 		})
 	}
 }
 
 // TestCreateUserRejectsOversizedRequest проверяет установленный предел размера тела запроса.
 func TestCreateUserRejectsOversizedRequest(t *testing.T) {
+	t.Log("Проверяется отклонение тела запроса размером больше 1 МиБ без вызова сервиса")
 	userService := &userServiceStub{}
 	router := mux.NewRouter()
 	CreateUserHandler(userService).RegisterRoutes(router)
@@ -218,10 +237,14 @@ func TestCreateUserRejectsOversizedRequest(t *testing.T) {
 	if userService.createCallCount != 0 {
 		t.Errorf("сервис вызван %d раз для слишком большого тела", userService.createCallCount)
 	}
+	if !t.Failed() {
+		t.Logf("Получен HTTP %d; сервис создания не вызван", response.Code)
+	}
 }
 
 // TestCreateUserRejectsRepeatedContentTypeHeader проверяет однозначность заголовка типа содержимого.
 func TestCreateUserRejectsRepeatedContentTypeHeader(t *testing.T) {
+	t.Log("Проверяется отклонение запроса с двумя заголовками Content-Type")
 	userService := &userServiceStub{}
 	router := mux.NewRouter()
 	CreateUserHandler(userService).RegisterRoutes(router)
@@ -237,12 +260,16 @@ func TestCreateUserRejectsRepeatedContentTypeHeader(t *testing.T) {
 	if userService.createCallCount != 0 {
 		t.Errorf("сервис вызван %d раз при повторяющемся Content-Type", userService.createCallCount)
 	}
+	if !t.Failed() {
+		t.Logf("Получен HTTP %d; сервис создания не вызван", response.Code)
+	}
 }
 
 // TestUserIDMustBePositiveInteger проверяет формат ID в пути запроса.
 func TestUserIDMustBePositiveInteger(t *testing.T) {
 	for _, userID := range []string{"0", "-1", "+1", "abc"} {
 		t.Run(userID, func(t *testing.T) {
+			t.Logf("Проверяется отклонение недопустимого идентификатора %q", userID)
 			userService := &userServiceStub{}
 			router := mux.NewRouter()
 			CreateUserHandler(userService).RegisterRoutes(router)
@@ -254,6 +281,9 @@ func TestUserIDMustBePositiveInteger(t *testing.T) {
 			}
 			if userService.getUserCallCount != 0 {
 				t.Errorf("сервис вызван для некорректного ID %q", userID)
+			}
+			if !t.Failed() {
+				t.Logf("Получен HTTP %d; сервис получения не вызван", response.Code)
 			}
 		})
 	}

@@ -50,6 +50,7 @@ func (repository *userRepositoryStub) DeleteUser(context.Context, int) error { r
 
 // TestGetUserByID проверяет получение пользователя по его идентификатору
 func TestGetUserByID(t *testing.T) {
+	t.Log("Проверяется получение пользователя через сервис по заданному ID")
 	const expectedUserID = 42
 	expectedUser := models.User{ID: expectedUserID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
 	userRepository := &userRepositoryStub{storedUser: expectedUser}
@@ -70,10 +71,12 @@ func TestGetUserByID(t *testing.T) {
 	if userRepository.requestedUserID != expectedUserID {
 		t.Errorf("хранилище получило идентификатор %d, ожидался %d", userRepository.requestedUserID, expectedUserID)
 	}
+	t.Logf("Пользователь с ID %d получен из хранилища", actualUser.ID)
 }
 
 // TestCreateUser проверяет передачу корректных данных в хранилище и возврат созданного пользователя
 func TestCreateUser(t *testing.T) {
+	t.Log("Проверяется создание пользователя и последующее получение его данных через сервис")
 	userToCreate := models.User{Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
 	userRepository := &userRepositoryStub{}
 	userService := services.CreateUserService(userRepository)
@@ -101,10 +104,12 @@ func TestCreateUser(t *testing.T) {
 	if userRepository.getUserByIDCallCount != 1 {
 		t.Errorf("число вызовов получения созданного пользователя: %d, ожидался 1 вызов", userRepository.getUserByIDCallCount)
 	}
+	t.Logf("Пользователь создан и получен повторно: ID=%d, имя=%q, email=%q", actualUser.ID, actualUser.Name, actualUser.Email)
 }
 
 // TestCreateUserRejectsInvalidUser проверяет, что некорректный пользователь не передаётся в хранилище
 func TestCreateUserRejectsInvalidUser(t *testing.T) {
+	t.Log("Проверяется, что сервис отклоняет некорректные данные до вызова хранилища")
 	testCases := []struct {
 		name          string
 		userToCreate  models.User
@@ -134,12 +139,14 @@ func TestCreateUserRejectsInvalidUser(t *testing.T) {
 			if userRepository.createUserCallCount != 0 {
 				t.Errorf("хранилище вызвано %d раз для некорректного пользователя", userRepository.createUserCallCount)
 			}
+			t.Logf("Некорректные данные отклонены ожидаемой ошибкой: %v", err)
 		})
 	}
 }
 
 // TestCreateUserReturnsRepositoryError проверяет передачу ошибки сохранения вызывающему коду.
 func TestCreateUserReturnsRepositoryError(t *testing.T) {
+	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при создании пользователя")
 	expectedError := errors.New("ошибка сохранения пользователя")
 	userRepository := &userRepositoryStub{createUserError: expectedError}
 	userService := services.CreateUserService(userRepository)
@@ -152,4 +159,5 @@ func TestCreateUserReturnsRepositoryError(t *testing.T) {
 	if userRepository.createUserCallCount != 1 {
 		t.Errorf("число вызовов сохранения пользователя: %d, ожидался 1 вызов", userRepository.createUserCallCount)
 	}
+	t.Logf("Ошибка репозитория возвращена вызывающему коду: %v", err)
 }

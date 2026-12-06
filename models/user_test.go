@@ -23,10 +23,16 @@ func TestUserValidateEnforcesNameLength(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Logf("Проверяется имя длиной %d символов; ожидается ошибка: %t", len([]rune(testCase.userName)), testCase.wantError)
 			user := models.User{Name: testCase.userName, Email: "anna@example.com"}
 			err := user.Validate()
 			if (err != nil) != testCase.wantError {
 				t.Fatalf("ошибка проверки имени = %v, ожидалась ошибка: %t", err, testCase.wantError)
+			}
+			if err != nil {
+				t.Logf("Имя отклонено ожидаемой ошибкой: %v", err)
+			} else {
+				t.Log("Имя принято")
 			}
 		})
 	}
@@ -48,10 +54,16 @@ func TestUserValidateEnforcesEmailLength(t *testing.T) {
 
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Logf("Проверяется email длиной %d символов; ожидается ошибка: %t", len([]rune(testCase.email)), testCase.wantError)
 			user := models.User{Name: "Анна", Email: testCase.email}
 			err := user.Validate()
 			if (err != nil) != testCase.wantError {
 				t.Fatalf("ошибка проверки email = %v, ожидалась ошибка: %t", err, testCase.wantError)
+			}
+			if err != nil {
+				t.Logf("Email отклонён ожидаемой ошибкой: %v", err)
+			} else {
+				t.Log("Email принят")
 			}
 		})
 	}
