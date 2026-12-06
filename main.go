@@ -3,9 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 
 	"highload-rest-service/handlers"
 	"highload-rest-service/repositories"
@@ -14,6 +18,16 @@ import (
 	"github.com/gorilla/mux"
 )
 
+type applicationConfig struct {
+	host             string
+	port             int
+	databaseDriver   string
+	databasePath     string
+	databaseBusyTime int
+	databaseJournal  string
+	databaseMaxConns int
+}
+
 func main() {
 	if err := run(); err != nil {
 		log.Fatal(err)
@@ -21,18 +35,17 @@ func main() {
 }
 
 func run() error {
-	databasePath := os.Getenv("DB_PATH")
-	if databasePath == "" {
-		databasePath = "data/users.sqlite"
-	}
-
-	sqliteUserRepository, err := repositories.OpenSQLiteUserRepository(context.Background(), databasePath)
+	config, err := loadApplicationConfig()
 	if err != nil {
 		return err
 	}
-	defer sqliteUserRepository.Close()
 
-	var userRepository repositories.UserRepository = sqliteUserRepository
+	userRepository, closeRepository, err := openUserRepository(context.Background(), config)
+	if err != nil {
+		return err
+	}
+	defer closeRepository()
+
 	userService := services.CreateUserService(userRepository)
 	userHandler := handlers.CreateUserHandler(userService)
 
@@ -44,7 +57,7 @@ func run() error {
 	}).Methods(http.MethodGet)
 
 	server := &http.Server{
-		Addr:    ":8080",
+		Addr:    net.JoinHostPort(config.host, strconv.Itoa(config.port)),
 		Handler: router,
 	}
 	log.Printf("HTTP-сервер запущен на %s", server.Addr)
@@ -52,4 +65,72 @@ func run() error {
 		return err
 	}
 	return nil
+}
+
+func loadApplicationConfig() (applicationConfig, error) {
+	port, err := readPositiveInteger("APP_PORT", 8080)
+	if err != nil || port > 65535 {
+		return applicationConfig{}, fmt.Errorf("APP_PORT должен быть числом от 1 до 65535")
+	}
+	busyTimeout, err := readNonNegativeInteger("DB_BUSY_TIMEOUT_MS", 5000)
+	if err != nil {
+		return applicationConfig{}, err
+	}
+	maxConnections, err := readPositiveInteger("DB_MAX_OPEN_CONNS", 8)
+	if err != nil {
+		return applicationConfig{}, err
+	}
+
+	return applicationConfig{
+		host:             environmentValue("APP_HOST", "0.0.0.0"),
+		port:             port,
+		databaseDriver:   strings.ToLower(environmentValue("DB_DRIVER", "sqlite")),
+		databasePath:     environmentValue("DB_PATH", "data/users.sqlite"),
+		databaseBusyTime: busyTimeout,
+		databaseJournal:  strings.ToUpper(environmentValue("DB_JOURNAL_MODE", "WAL")),
+		databaseMaxConns: maxConnections,
+	}, nil
+}
+
+func openUserRepository(ctx context.Context, config applicationConfig) (repositories.UserRepository, func() error, error) {
+	switch config.databaseDriver {
+	case "sqlite":
+		sqliteRepository, err := repositories.OpenSQLiteUserRepository(ctx, repositories.SQLiteConfig{
+			Path:                    config.databasePath,
+			BusyTimeoutMilliseconds: config.databaseBusyTime,
+			JournalMode:             config.databaseJournal,
+			MaxOpenConnections:      config.databaseMaxConns,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return sqliteRepository, sqliteRepository.Close, nil
+	default:
+		return nil, nil, fmt.Errorf("неподдерживаемый тип базы данных %q", config.databaseDriver)
+	}
+}
+
+func environmentValue(key, defaultValue string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return defaultValue
+}
+
+func readPositiveInteger(key string, defaultValue int) (int, error) {
+	value := environmentValue(key, strconv.Itoa(defaultValue))
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed <= 0 {
+		return 0, fmt.Errorf("%s должен быть положительным целым числом", key)
+	}
+	return parsed, nil
+}
+
+func readNonNegativeInteger(key string, defaultValue int) (int, error) {
+	value := environmentValue(key, strconv.Itoa(defaultValue))
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 0 {
+		return 0, fmt.Errorf("%s должен быть неотрицательным целым числом", key)
+	}
+	return parsed, nil
 }

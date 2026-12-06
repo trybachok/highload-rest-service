@@ -14,7 +14,7 @@ import (
 func TestSQLiteUserRepositoryPersistsUsers(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), "users.sqlite")
-	repository, err := repositories.OpenSQLiteUserRepository(context.Background(), databasePath)
+	repository, err := repositories.OpenSQLiteUserRepository(ctx, testSQLiteConfig(databasePath))
 	if err != nil {
 		t.Fatalf("не удалось открыть базу данных: %v", err)
 	}
@@ -70,7 +70,7 @@ func TestSQLiteUserRepositoryPersistsUsers(t *testing.T) {
 func TestSQLiteUserRepositoryPersistsDataAfterReopening(t *testing.T) {
 	ctx := context.Background()
 	databasePath := filepath.Join(t.TempDir(), "users.sqlite")
-	firstRepository, err := repositories.OpenSQLiteUserRepository(context.Background(), databasePath)
+	firstRepository, err := repositories.OpenSQLiteUserRepository(ctx, testSQLiteConfig(databasePath))
 	if err != nil {
 		t.Fatalf("не удалось открыть базу данных: %v", err)
 	}
@@ -85,7 +85,7 @@ func TestSQLiteUserRepositoryPersistsDataAfterReopening(t *testing.T) {
 		t.Fatalf("не удалось закрыть базу данных: %v", err)
 	}
 
-	secondRepository, err := repositories.OpenSQLiteUserRepository(context.Background(), databasePath)
+	secondRepository, err := repositories.OpenSQLiteUserRepository(ctx, testSQLiteConfig(databasePath))
 	if err != nil {
 		t.Fatalf("не удалось повторно открыть базу данных: %v", err)
 	}
@@ -97,5 +97,14 @@ func TestSQLiteUserRepositoryPersistsDataAfterReopening(t *testing.T) {
 	}
 	if got != want {
 		t.Errorf("после повторного открытия получен пользователь %+v, ожидался %+v", got, want)
+	}
+}
+
+func testSQLiteConfig(databasePath string) repositories.SQLiteConfig {
+	return repositories.SQLiteConfig{
+		Path:                    databasePath,
+		BusyTimeoutMilliseconds: 5000,
+		JournalMode:             "WAL",
+		MaxOpenConnections:      8,
 	}
 }

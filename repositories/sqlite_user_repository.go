@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"highload-rest-service/models"
 
@@ -19,13 +20,30 @@ type SQLiteUserRepository struct {
 	database *sql.DB
 }
 
+// SQLiteConfig содержит параметры подключения к файлу SQLite.
+type SQLiteConfig struct {
+	Path                    string
+	BusyTimeoutMilliseconds int
+	JournalMode             string
+	MaxOpenConnections      int
+}
+
 // OpenSQLiteUserRepository открывает файл базы данных и подготавливает таблицу пользователей.
-func OpenSQLiteUserRepository(ctx context.Context, databasePath string) (*SQLiteUserRepository, error) {
-	if databasePath == "" {
+func OpenSQLiteUserRepository(ctx context.Context, config SQLiteConfig) (*SQLiteUserRepository, error) {
+	if config.Path == "" {
 		return nil, errors.New("путь к файлу базы данных не задан")
 	}
+	if config.BusyTimeoutMilliseconds < 0 {
+		return nil, errors.New("тайм-аут ожидания базы данных не может быть отрицательным")
+	}
+	if config.JournalMode == "" {
+		return nil, errors.New("режим журнала базы данных не задан")
+	}
+	if config.MaxOpenConnections <= 0 {
+		return nil, errors.New("максимальное число соединений должно быть положительным")
+	}
 
-	absolutePath, err := filepath.Abs(databasePath)
+	absolutePath, err := filepath.Abs(config.Path)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось определить путь к базе данных: %w", err)
 	}
@@ -37,16 +55,16 @@ func OpenSQLiteUserRepository(ctx context.Context, databasePath string) (*SQLite
 		Scheme: "file",
 		Path:   filepath.ToSlash(absolutePath),
 		RawQuery: url.Values{
-			"_busy_timeout": {"5000"},
-			"_journal_mode": {"WAL"},
+			"_busy_timeout": {strconv.Itoa(config.BusyTimeoutMilliseconds)},
+			"_journal_mode": {config.JournalMode},
 		}.Encode(),
 	}
 	database, err := sql.Open("sqlite", databaseURL.String())
 	if err != nil {
 		return nil, fmt.Errorf("не удалось открыть базу данных SQLite: %w", err)
 	}
-	database.SetMaxOpenConns(8)
-	database.SetMaxIdleConns(8)
+	database.SetMaxOpenConns(config.MaxOpenConnections)
+	database.SetMaxIdleConns(config.MaxOpenConnections)
 
 	repository := &SQLiteUserRepository{database: database}
 	if err := database.PingContext(ctx); err != nil {
