@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"highload-rest-service/handlers"
+	"highload-rest-service/metrics"
 	"highload-rest-service/repositories"
 	"highload-rest-service/services"
 	"highload-rest-service/utils"
@@ -57,6 +58,7 @@ func run() (runError error) {
 	userHandler := handlers.CreateUserHandler(userService)
 
 	router := mux.NewRouter()
+	metrics.RegisterRoutes(router)
 	userHandler.RegisterRoutes(router)
 	router.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)

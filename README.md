@@ -41,6 +41,22 @@ SQLite хранит базу в файле, поэтому настройки `A
 
 Для `POST` и `PUT` передавайте JSON с обязательными строковыми полями `name` и `email`. Неизвестные и повторяющиеся поля, лишние JSON-значения, неверный формат email и ID, не являющийся положительным целым числом, отклоняются с описанием ошибки в JSON.
 
+## Метрики Prometheus
+
+Эндпоинт `GET /metrics` отдаёт `http_requests_total` и гистограмму `http_request_duration_seconds`. 
+Запросы к `/metrics` не включаются в эти метрики. 
+RPS рассчитывается Prometheus из счётчика, например:
+
+```promql
+sum(rate(http_requests_total[1m]))
+```
+
+Средняя длительность обработки за минуту:
+
+```promql
+sum(rate(http_request_duration_seconds_sum[1m])) / sum(rate(http_request_duration_seconds_count[1m]))
+```
+
 ## Проверка работы
 
 Проверка доступности:

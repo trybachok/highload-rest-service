@@ -145,6 +145,20 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+  /metrics:
+    get:
+      operationId: getPrometheusMetrics
+      summary: Получить метрики Prometheus
+      description: Возвращает счётчик HTTP-запросов и гистограмму длительности их обработки в формате Prometheus.
+      responses:
+        '200':
+          description: Метрики Prometheus успешно получены
+          content:
+            text/plain:
+              schema:
+                type: string
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 components:
   schemas:
     User:
