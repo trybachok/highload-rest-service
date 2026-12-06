@@ -1,0 +1,223 @@
+openapi: 3.0.3
+info:
+  title: API управления пользователями
+  version: 1.0.0
+  description: >-
+    Контракт HTTP API микросервиса для получения списка пользователей,
+    получения пользователя по идентификатору, создания, обновления и удаления.
+    Параметры запроса не предусмотрены.
+servers:
+  - url: http://localhost:{port}
+    description: Адрес локально запущенного сервиса
+    variables:
+      port:
+        default: '8080'
+        description: Порт HTTP-сервера, заданный переменной APP_PORT.
+paths:
+  /api/users:
+    get:
+      operationId: listUsers
+      summary: Получить список пользователей
+      description: Возвращает всех сохраненных пользователей в порядке возрастания идентификатора
+      responses:
+        '200':
+          description: Список пользователей успешно получен
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    post:
+      operationId: createUser
+      summary: Создать пользователя
+      description: Создает пользователя и возвращает запись с присвоенным сервером идентификатором
+      requestBody:
+        required: true
+        description: Один JSON-объект с именем и адресом электронной почты без повторяющихся и дополнительных полей. Максимальный размер тела 1 МиБ.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserInput'
+      responses:
+        '201':
+          description: Пользователь создан
+          headers:
+            Location:
+              description: Путь для получения созданного пользователя
+              schema:
+                type: string
+                example: /api/users/42
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+  /api/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: Положительный целочисленный идентификатор пользователя
+        schema:
+          type: integer
+          format: int64
+          minimum: 1
+        example: 42
+    get:
+      operationId: getUserById
+      summary: Получить пользователя по ID
+      description: Возвращает пользователя с указанным идентификатором
+      responses:
+        '200':
+          description: Пользователь найден
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    put:
+      operationId: updateUser
+      summary: Обновить пользователя
+      description: Полностью заменяет имя и адрес электронной почты пользователя с указанным идентификатором
+      requestBody:
+        required: true
+        description: Один JSON-объект с новым именем и адресом электронной почты без повторяющихся и дополнительных полей. Максимальный размер тела 1 МиБ.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserInput'
+      responses:
+        '200':
+          description: Пользователь обновлён
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/RequestTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+    delete:
+      operationId: deleteUser
+      summary: Удалить пользователя
+      description: Удаляет пользователя с указанным идентификатором
+      responses:
+        '204':
+          description: Пользователь удален; тело ответа отсутствует
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+components:
+  schemas:
+    User:
+      type: object
+      additionalProperties: false
+      description: Данные пользователя, возвращаемые API
+      required:
+        - id
+        - name
+        - email
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Уникальный положительный идентификатор, присвоенный сервером
+          example: 42
+        name:
+          type: string
+          description: Имя пользователя; строка не должна состоять только из пробелов
+          example: Анна Иванова
+        email:
+          type: string
+          format: email
+          description: Корректный адрес электронной почты без отображаемого имени
+          example: anna.ivanova@example.com
+    UserInput:
+      type: object
+      additionalProperties: false
+      description: Данные, необходимые для создания или полного обновления пользователя
+      required:
+        - name
+        - email
+      properties:
+        name:
+          type: string
+          minLength: 1
+          pattern: '[\s\S]*\S[\s\S]*'
+          description: Имя пользователя. Обязательная строка, содержащая хотя бы один непробельный символ
+          example: Анна Иванова
+        email:
+          type: string
+          format: email
+          minLength: 1
+          description: Обязательный корректный адрес электронной почты без отображаемого имени
+          example: anna.ivanova@example.com
+    Error:
+      type: object
+      additionalProperties: false
+      description: Описание ошибки API
+      required:
+        - message
+      properties:
+        message:
+          type: string
+          description: Сообщение о причине отклонения запроса или внутренней ошибке
+          example: Пользователь не найден
+  responses:
+    BadRequest:
+      description: Запрос содержит некорректный ID, JSON или значения полей
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Пользователь с указанным ID не найден
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RequestTooLarge:
+      description: Размер JSON-тела запроса превышает 1 МиБ
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: Для тела запроса требуется ровно один заголовок Content-Type со значением application/json
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalServerError:
+      description: Внутренняя ошибка при обработке запроса
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'

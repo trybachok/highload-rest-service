@@ -1,19 +1,36 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"mime"
 	"net/http"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
+	"highload-rest-service/models"
 	"highload-rest-service/services"
 
 	"github.com/gorilla/mux"
 )
 
-// UserHandler преобразует HTTP-запросы в вызовы операций сервиса пользователей
+const maximumUserRequestBodyBytes = 1 << 20
+
+// UserHandler преобразует HTTP-запросы в вызовы операций сервиса пользователей.
 type UserHandler struct {
 	users services.UserService
+}
+
+type userInput struct {
+	Name  string
+	Email string
+}
+
+type apiError struct {
+	Message string `json:"message"`
 }
 
 func CreateUserHandler(users services.UserService) UserHandler {
@@ -21,32 +38,257 @@ func CreateUserHandler(users services.UserService) UserHandler {
 }
 
 func (handler UserHandler) RegisterRoutes(router *mux.Router) {
+	router.HandleFunc("/api/users", handler.listUsers).Methods(http.MethodGet)
+	router.HandleFunc("/api/users", handler.createUser).Methods(http.MethodPost)
 	router.HandleFunc("/api/users/{id}", handler.getUserByID).Methods(http.MethodGet)
+	router.HandleFunc("/api/users/{id}", handler.updateUser).Methods(http.MethodPut)
+	router.HandleFunc("/api/users/{id}", handler.deleteUser).Methods(http.MethodDelete)
+}
+
+func (handler UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {
+	if !rejectUnexpectedQueryParameters(w, r) {
+		return
+	}
+	users, err := handler.users.ListUsers(r.Context())
+	if err != nil {
+		writeAPIError(w, http.StatusInternalServerError, "Не удалось получить список пользователей.")
+		return
+	}
+	writeJSON(w, http.StatusOK, users)
 }
 
 func (handler UserHandler) getUserByID(w http.ResponseWriter, r *http.Request) {
-	userID, err := strconv.Atoi(mux.Vars(r)["id"])
-	if err != nil {
-		http.Error(w, "идентификатор пользователя должен быть числом", http.StatusBadRequest)
+	if !rejectUnexpectedQueryParameters(w, r) {
+		return
+	}
+	userID, ok := parseUserID(w, r)
+	if !ok {
 		return
 	}
 
 	user, err := handler.users.GetUserByID(r.Context(), userID)
-	if errors.Is(err, services.ErrInvalidUserID) {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if errors.Is(err, services.ErrUserNotFound) {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
 	if err != nil {
-		http.Error(w, "не удалось получить пользователя", http.StatusInternalServerError)
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, user)
+}
+
+func (handler UserHandler) createUser(w http.ResponseWriter, r *http.Request) {
+	if !rejectUnexpectedQueryParameters(w, r) {
+		return
+	}
+	user, ok := decodeUserInput(w, r)
+	if !ok {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(user); err != nil {
-		http.Error(w, "не удалось сформировать ответ", http.StatusInternalServerError)
+	createdUser, err := handler.users.CreateUser(r.Context(), user)
+	if err != nil {
+		handleServiceError(w, err)
+		return
 	}
+	w.Header().Set("Location", "/api/users/"+strconv.Itoa(createdUser.ID))
+	writeJSON(w, http.StatusCreated, createdUser)
+}
+
+func (handler UserHandler) updateUser(w http.ResponseWriter, r *http.Request) {
+	if !rejectUnexpectedQueryParameters(w, r) {
+		return
+	}
+	userID, ok := parseUserID(w, r)
+	if !ok {
+		return
+	}
+	user, ok := decodeUserInput(w, r)
+	if !ok {
+		return
+	}
+
+	updatedUser, err := handler.users.UpdateUser(r.Context(), userID, user)
+	if err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updatedUser)
+}
+
+func (handler UserHandler) deleteUser(w http.ResponseWriter, r *http.Request) {
+	if !rejectUnexpectedQueryParameters(w, r) {
+		return
+	}
+	userID, ok := parseUserID(w, r)
+	if !ok {
+		return
+	}
+	if err := handler.users.DeleteUser(r.Context(), userID); err != nil {
+		handleServiceError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func rejectUnexpectedQueryParameters(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.RawQuery != "" {
+		writeAPIError(w, http.StatusBadRequest, "Параметры запроса для этого API не предусмотрены.")
+		return false
+	}
+	return true
+}
+
+func parseUserID(w http.ResponseWriter, r *http.Request) (int, bool) {
+	rawUserID := mux.Vars(r)["id"]
+	if rawUserID == "" || strings.Trim(rawUserID, "0123456789") != "" {
+		writeAPIError(w, http.StatusBadRequest, "Параметр id должен быть положительным целым числом.")
+		return 0, false
+	}
+	userID, err := strconv.Atoi(rawUserID)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, "Параметр id выходит за допустимый диапазон.")
+		return 0, false
+	}
+	if userID <= 0 {
+		writeAPIError(w, http.StatusBadRequest, "Параметр id должен быть положительным целым числом.")
+		return 0, false
+	}
+	return userID, true
+}
+
+func decodeUserInput(w http.ResponseWriter, r *http.Request) (models.User, bool) {
+	bodyReader := http.MaxBytesReader(w, r.Body, maximumUserRequestBodyBytes)
+	contentTypes := r.Header.Values("Content-Type")
+	if len(contentTypes) != 1 {
+		if err := bodyReader.Close(); err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "Не удалось закрыть тело запроса.")
+			return models.User{}, false
+		}
+		writeAPIError(w, http.StatusUnsupportedMediaType, "Требуется ровно один заголовок Content-Type со значением application/json.")
+		return models.User{}, false
+	}
+	mediaType, _, err := mime.ParseMediaType(contentTypes[0])
+	if err != nil || mediaType != "application/json" {
+		if err := bodyReader.Close(); err != nil {
+			writeAPIError(w, http.StatusInternalServerError, "Не удалось закрыть тело запроса.")
+			return models.User{}, false
+		}
+		writeAPIError(w, http.StatusUnsupportedMediaType, "Заголовок Content-Type должен быть application/json.")
+		return models.User{}, false
+	}
+
+	body, readError := io.ReadAll(bodyReader)
+	closeError := bodyReader.Close()
+	if readError != nil || closeError != nil {
+		err := errors.Join(readError, closeError)
+		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "Размер тела запроса не должен превышать 1 МиБ.")
+		} else if closeError != nil && readError == nil {
+			writeAPIError(w, http.StatusInternalServerError, "Не удалось закрыть тело запроса.")
+		} else {
+			writeAPIError(w, http.StatusBadRequest, "Не удалось прочитать тело запроса.")
+		}
+		return models.User{}, false
+	}
+
+	input, err := decodeStrictUserInput(body)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return models.User{}, false
+	}
+
+	user := models.User{Name: input.Name, Email: input.Email}
+	if err := user.Validate(); err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+		return models.User{}, false
+	}
+	return user, true
+}
+
+func decodeStrictUserInput(body []byte) (userInput, error) {
+	if !utf8.Valid(body) {
+		return userInput{}, errors.New("тело запроса содержит некорректную кодировку UTF-8")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	openingToken, err := decoder.Token()
+	if err != nil || openingToken != json.Delim('{') {
+		return userInput{}, errors.New("тело запроса должно быть JSON-объектом")
+	}
+
+	fields := make(map[string]json.RawMessage, 2)
+	for decoder.More() {
+		fieldToken, err := decoder.Token()
+		if err != nil {
+			return userInput{}, errors.New("некорректное тело JSON-запроса")
+		}
+		fieldName, ok := fieldToken.(string)
+		if !ok {
+			return userInput{}, errors.New("имена полей JSON должны быть строками")
+		}
+		if fieldName != "name" && fieldName != "email" {
+			return userInput{}, errors.New("допустимы только поля name и email")
+		}
+		if _, exists := fields[fieldName]; exists {
+			return userInput{}, errors.New("повторяющиеся поля в JSON-запросе запрещены")
+		}
+		var fieldValue json.RawMessage
+		if err := decoder.Decode(&fieldValue); err != nil {
+			return userInput{}, errors.New("Некорректное значение поля JSON.")
+		}
+		fields[fieldName] = fieldValue
+	}
+	if _, err := decoder.Token(); err != nil {
+		return userInput{}, errors.New("Некорректное тело JSON-запроса.")
+	}
+
+	if _, exists := fields["name"]; !exists {
+		return userInput{}, errors.New("Обязательное поле name отсутствует.")
+	}
+	if _, exists := fields["email"]; !exists {
+		return userInput{}, errors.New("Обязательное поле email отсутствует.")
+	}
+
+	var input userInput
+	if err := json.Unmarshal(fields["name"], &input.Name); err != nil {
+		return userInput{}, errors.New("поле name должно быть строкой")
+	}
+	if err := json.Unmarshal(fields["email"], &input.Email); err != nil {
+		return userInput{}, errors.New("поле email должно быть строкой")
+	}
+	if strings.TrimSpace(input.Name) == "" {
+		return userInput{}, models.ErrInvalidUser
+	}
+	if strings.TrimSpace(input.Email) == "" {
+		return userInput{}, models.ErrInvalidUser
+	}
+
+	var trailingValue json.RawMessage
+	if err := decoder.Decode(&trailingValue); err != io.EOF {
+		return userInput{}, errors.New("после JSON-объекта не должно быть дополнительных данных")
+	}
+	return input, nil
+}
+
+func handleServiceError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, services.ErrInvalidUserID), errors.Is(err, models.ErrInvalidUser), errors.Is(err, models.ErrInvalidEmail):
+		writeAPIError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, services.ErrUserNotFound):
+		writeAPIError(w, http.StatusNotFound, err.Error())
+	default:
+		writeAPIError(w, http.StatusInternalServerError, "Внутренняя ошибка сервера.")
+	}
+}
+
+func writeAPIError(w http.ResponseWriter, statusCode int, message string) {
+	writeJSON(w, statusCode, apiError{Message: message})
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, value any) {
+	responseBody, err := json.Marshal(value)
+	if err != nil {
+		http.Error(w, "Не удалось сформировать ответ.", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(statusCode)
+	_, _ = w.Write(append(responseBody, '\n'))
 }
