@@ -3,6 +3,7 @@ package services_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"highload-rest-service/models"
@@ -18,6 +19,7 @@ type userRepositoryStub struct {
 	createUserError      error
 	createUserCallCount  int
 	updateUserError      error
+	deleteUserError      error
 }
 
 func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
@@ -25,6 +27,9 @@ func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int)
 	repository.getUserByIDCallCount++
 	if user, exists := repository.users[userID]; exists {
 		return user, nil
+	}
+	if repository.users != nil {
+		return models.User{}, models.ErrUserNotFound
 	}
 	return repository.storedUser, nil
 }
@@ -55,7 +60,16 @@ func (repository *userRepositoryStub) UpdateUser(_ context.Context, userID int, 
 	repository.users[userID] = user
 	return user, nil
 }
-func (repository *userRepositoryStub) DeleteUser(context.Context, int) error { return nil }
+func (repository *userRepositoryStub) DeleteUser(_ context.Context, userID int) error {
+	if repository.deleteUserError != nil {
+		return repository.deleteUserError
+	}
+	if _, exists := repository.users[userID]; !exists {
+		return models.ErrUserNotFound
+	}
+	delete(repository.users, userID)
+	return nil
+}
 
 // TestGetUserByID проверяет получение пользователя по его идентификатору
 func TestGetUserByID(t *testing.T) {
@@ -272,6 +286,73 @@ func TestUpdateUserReturnsRepositoryError(t *testing.T) {
 	_, err := userService.UpdateUser(context.Background(), 42, userToUpdate)
 	if !errors.Is(err, expectedError) {
 		t.Fatalf("ошибка обновления пользователя = %v, ожидалась ошибка хранилища %v", err, expectedError)
+	}
+	t.Logf("Ошибка хранилища возвращена вызывающему коду: %v", err)
+}
+
+// TestDeleteUser проверяет удаление пользователя и подтверждает его отсутствие через сервис.
+func TestDeleteUser(t *testing.T) {
+	t.Log("Проверяется удаление пользователя и последующее получение ошибки отсутствия через сервис")
+	const userID = 42
+	userRepository := &userRepositoryStub{
+		users: map[int]models.User{
+			userID: {ID: userID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
+		},
+	}
+	userService := services.CreateUserService(userRepository)
+
+	if err := userService.DeleteUser(context.Background(), userID); err != nil {
+		t.Fatalf("ошибка удаления пользователя с ID %d: %v", userID, err)
+	}
+	_, err := userService.GetUserByID(context.Background(), userID)
+	if !errors.Is(err, services.ErrUserNotFound) {
+		t.Fatalf("ошибка получения удалённого пользователя = %v, ожидалась ErrUserNotFound", err)
+	}
+	t.Logf("Пользователь с ID %d удалён; сервис возвращает ErrUserNotFound", userID)
+}
+
+// TestDeleteUserRejectsInvalidID проверяет отказ при удалении по некорректному ID.
+func TestDeleteUserRejectsInvalidID(t *testing.T) {
+	t.Log("Проверяется отклонение нулевого и отрицательного ID при удалении")
+	for _, userID := range []int{0, -1} {
+		t.Run(fmt.Sprintf("ID_%d", userID), func(t *testing.T) {
+			userService := services.CreateUserService(&userRepositoryStub{})
+			err := userService.DeleteUser(context.Background(), userID)
+			if !errors.Is(err, services.ErrInvalidUserID) {
+				t.Fatalf("ошибка удаления пользователя = %v, ожидалась ErrInvalidUserID", err)
+			}
+			t.Logf("ID %d отклонён ожидаемой ошибкой: %v", userID, err)
+		})
+	}
+}
+
+// TestDeleteUserReturnsNotFound проверяет ошибку сервиса при удалении отсутствующего пользователя.
+func TestDeleteUserReturnsNotFound(t *testing.T) {
+	t.Log("Проверяется ответ сервиса при удалении пользователя, которого нет в хранилище")
+	userService := services.CreateUserService(&userRepositoryStub{users: map[int]models.User{}})
+
+	err := userService.DeleteUser(context.Background(), 42)
+	if !errors.Is(err, services.ErrUserNotFound) {
+		t.Fatalf("ошибка удаления пользователя = %v, ожидалась ErrUserNotFound", err)
+	}
+	t.Logf("Сервис вернул ошибку отсутствующего пользователя: %v", err)
+}
+
+// TestDeleteUserReturnsRepositoryError проверяет возврат ошибки хранилища при удалении.
+func TestDeleteUserReturnsRepositoryError(t *testing.T) {
+	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при удалении пользователя")
+	expectedError := errors.New("ошибка удаления пользователя в хранилище")
+	userRepository := &userRepositoryStub{
+		users: map[int]models.User{
+			42: {ID: 42, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
+		},
+		deleteUserError: expectedError,
+	}
+	userService := services.CreateUserService(userRepository)
+
+	err := userService.DeleteUser(context.Background(), 42)
+	if !errors.Is(err, expectedError) {
+		t.Fatalf("ошибка удаления пользователя = %v, ожидалась ошибка хранилища %v", err, expectedError)
 	}
 	t.Logf("Ошибка хранилища возвращена вызывающему коду: %v", err)
 }
