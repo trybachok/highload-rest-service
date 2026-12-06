@@ -28,6 +28,7 @@ type applicationConfig struct {
 	databaseBusyTime int
 	databaseJournal  string
 	databaseMaxConns int
+	rateLimitRPS     int
 }
 
 func main() {
@@ -56,9 +57,14 @@ func run() (runError error) {
 	auditService := services.CreateAuditService(auditLogger)
 	userService := services.CreateUserService(userRepository, auditService)
 	userHandler := handlers.CreateUserHandler(userService)
+	rateLimiter, err := utils.CreateRateLimiter(config.rateLimitRPS)
+	if err != nil {
+		return fmt.Errorf("не удалось создать ограничитель запросов: %w", err)
+	}
 
 	router := mux.NewRouter()
 	metrics.RegisterRoutes(router)
+	router.Use(rateLimiter.Middleware)
 	userHandler.RegisterRoutes(router)
 	router.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -89,6 +95,10 @@ func loadApplicationConfig() (applicationConfig, error) {
 	if err != nil {
 		return applicationConfig{}, err
 	}
+	rateLimitRPS, err := readPositiveInteger("RATE_LIMIT_REQUESTS_PER_SECOND", 1000)
+	if err != nil {
+		return applicationConfig{}, err
+	}
 
 	return applicationConfig{
 		host:             environmentValue("APP_HOST", "0.0.0.0"),
@@ -98,6 +108,7 @@ func loadApplicationConfig() (applicationConfig, error) {
 		databaseBusyTime: busyTimeout,
 		databaseJournal:  strings.ToUpper(environmentValue("DB_JOURNAL_MODE", "WAL")),
 		databaseMaxConns: maxConnections,
+		rateLimitRPS:     rateLimitRPS,
 	}, nil
 }
 

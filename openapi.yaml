@@ -31,6 +31,8 @@ paths:
                   $ref: '#/components/schemas/User'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '405':
@@ -65,6 +67,8 @@ paths:
           $ref: '#/components/responses/RequestTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '405':
@@ -96,6 +100,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '405':
@@ -126,6 +132,8 @@ paths:
           $ref: '#/components/responses/RequestTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '405':
@@ -141,6 +149,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '500':
           $ref: '#/components/responses/InternalServerError'
         '405':
@@ -157,6 +167,8 @@ paths:
             text/plain:
               schema:
                 type: string
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
 components:
@@ -221,6 +233,13 @@ components:
           description: Сообщение о причине отклонения запроса или внутренней ошибке
           example: Пользователь не найден
   responses:
+    TooManyRequests:
+      description: Превышен настроенный предел запросов в секунду; запрос не ожидает освобождения лимита
+      content:
+        text/plain:
+          schema:
+            type: string
+            example: превышен лимит запросов
     BadRequest:
       description: Запрос содержит некорректный ID, JSON или значения полей
       content:
