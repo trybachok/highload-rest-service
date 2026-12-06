@@ -184,6 +184,139 @@ func TestUserServiceLogsSuccessfulCrudActions(t *testing.T) {
 	t.Logf("Записаны ожидаемые события: LIST, GET, CREATE, UPDATE и DELETE; ID созданного пользователя: %d", createdUser.ID)
 }
 
+// TestUserServiceDoesNotLogFailedCrudActions проверяет, что неуспешные CRUD-операции не попадают в аудит.
+func TestUserServiceDoesNotLogFailedCrudActions(t *testing.T) {
+	t.Log("Проверяется отсутствие событий аудита при ошибках всех CRUD-операций")
+	validUser := models.User{Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
+	storageError := errors.New("ошибка хранилища")
+	testCases := []struct {
+		name       string
+		repository *userRepositoryStub
+		perform    func(services.UserService) error
+	}{
+		{
+			name:       "ошибка получения списка",
+			repository: &userRepositoryStub{listUsersError: storageError},
+			perform: func(userService services.UserService) error {
+				_, err := userService.ListUsers(context.Background())
+				return err
+			},
+		},
+		{
+			name:       "ошибка получения пользователя",
+			repository: &userRepositoryStub{getUserByIDError: storageError},
+			perform: func(userService services.UserService) error {
+				_, err := userService.GetUserByID(context.Background(), 42)
+				return err
+			},
+		},
+		{
+			name:       "пользователь не найден при чтении",
+			repository: &userRepositoryStub{users: map[int]models.User{}},
+			perform: func(userService services.UserService) error {
+				_, err := userService.GetUserByID(context.Background(), 42)
+				return err
+			},
+		},
+		{
+			name:       "некорректные данные создания",
+			repository: &userRepositoryStub{},
+			perform: func(userService services.UserService) error {
+				_, err := userService.CreateUser(context.Background(), models.User{Name: "А", Email: validUser.Email})
+				return err
+			},
+		},
+		{
+			name:       "ошибка создания в хранилище",
+			repository: &userRepositoryStub{createUserError: storageError},
+			perform: func(userService services.UserService) error {
+				_, err := userService.CreateUser(context.Background(), validUser)
+				return err
+			},
+		},
+		{
+			name:       "некорректный ID обновления",
+			repository: &userRepositoryStub{},
+			perform: func(userService services.UserService) error {
+				_, err := userService.UpdateUser(context.Background(), 0, validUser)
+				return err
+			},
+		},
+		{
+			name: "некорректные данные обновления",
+			repository: &userRepositoryStub{users: map[int]models.User{
+				42: {ID: 42, Name: validUser.Name, Email: validUser.Email},
+			}},
+			perform: func(userService services.UserService) error {
+				_, err := userService.UpdateUser(context.Background(), 42, models.User{Name: "А", Email: validUser.Email})
+				return err
+			},
+		},
+		{
+			name:       "пользователь не найден при обновлении",
+			repository: &userRepositoryStub{users: map[int]models.User{}},
+			perform: func(userService services.UserService) error {
+				_, err := userService.UpdateUser(context.Background(), 42, validUser)
+				return err
+			},
+		},
+		{
+			name: "ошибка обновления в хранилище",
+			repository: &userRepositoryStub{
+				users: map[int]models.User{
+					42: {ID: 42, Name: validUser.Name, Email: validUser.Email},
+				},
+				updateUserError: storageError,
+			},
+			perform: func(userService services.UserService) error {
+				_, err := userService.UpdateUser(context.Background(), 42, validUser)
+				return err
+			},
+		},
+		{
+			name:       "некорректный ID удаления",
+			repository: &userRepositoryStub{},
+			perform: func(userService services.UserService) error {
+				return userService.DeleteUser(context.Background(), 0)
+			},
+		},
+		{
+			name:       "пользователь не найден при удалении",
+			repository: &userRepositoryStub{users: map[int]models.User{}},
+			perform: func(userService services.UserService) error {
+				return userService.DeleteUser(context.Background(), 42)
+			},
+		},
+		{
+			name: "ошибка удаления в хранилище",
+			repository: &userRepositoryStub{
+				users: map[int]models.User{
+					42: {ID: 42, Name: validUser.Name, Email: validUser.Email},
+				},
+				deleteUserError: storageError,
+			},
+			perform: func(userService services.UserService) error {
+				return userService.DeleteUser(context.Background(), 42)
+			},
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			auditRecorder := &recordingAuditService{}
+			userService := services.CreateUserService(testCase.repository, auditRecorder)
+			err := testCase.perform(userService)
+			if err == nil {
+				t.Fatal("операция завершилась без ожидаемой ошибки")
+			}
+			if len(auditRecorder.events) != 0 {
+				t.Fatalf("при ошибке записаны события аудита: %+v", auditRecorder.events)
+			}
+			t.Logf("Операция завершилась ошибкой %q; событий аудита нет", err)
+		})
+	}
+}
+
 // TestGetUserByID проверяет получение пользователя по его идентификатору
 func TestGetUserByID(t *testing.T) {
 	t.Log("Проверяется получение пользователя через сервис по заданному ID")
