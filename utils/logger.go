@@ -2,7 +2,7 @@ package utils
 
 import "log"
 
-// NewLogger returns the standard structured-by-call-site logger used by the service.
+// NewLogger возвращает стандартный регистратор для журналирования событий сервиса
 func NewLogger() *log.Logger {
 	return log.Default()
 }

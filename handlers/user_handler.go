@@ -2,8 +2,7 @@ package handlers
 
 import "highload-rest-service/services"
 
-// UserHandler adapts HTTP requests to user service operations.
-// HTTP routes and request handling are added in the endpoint stage.
+// UserHandler преобразует HTTP-запросы в вызовы операций сервиса пользователей
 type UserHandler struct {
 	users services.UserService
 }

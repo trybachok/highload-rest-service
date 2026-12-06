@@ -1,5 +1,4 @@
 package handlers
 
-// IntegrationHandler adapts HTTP requests to external integration services.
-// Its endpoints are added when the integration requirements are implemented.
+// IntegrationHandler преобразует HTTP-запросы в вызовы сервисов внешних интеграций
 type IntegrationHandler struct{}

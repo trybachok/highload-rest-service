@@ -1,5 +1,4 @@
 package services
 
-// IntegrationService represents application-level integration operations.
-// Concrete integrations are added in their implementation stage.
+// IntegrationService описывает операции приложения для работы с внешними системами
 type IntegrationService interface{}
