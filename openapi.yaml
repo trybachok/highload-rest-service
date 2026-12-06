@@ -182,16 +182,18 @@ components:
       properties:
         name:
           type: string
-          minLength: 1
+          minLength: 2
+          maxLength: 100
           pattern: '[\s\S]*\S[\s\S]*'
-          description: Имя пользователя. Обязательная строка, содержащая хотя бы один непробельный символ
+          description: Обязательная строка длиной от 2 до 100 символов, содержащая хотя бы один непробельный символ
           example: Анна Иванова
         email:
           type: string
           format: email
-          minLength: 1
-          pattern: '^[^<>]*@[^<>]*$'
-          description: Обязательный корректный адрес электронной почты, проверяемый обработчиком Go без отображаемого имени
+          minLength: 5
+          maxLength: 100
+          pattern: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+          description: Обязательный корректный адрес электронной почты
           example: anna.ivanova@example.com
     Error:
       type: object
