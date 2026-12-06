@@ -12,6 +12,8 @@ import (
 )
 
 type userRepositoryStub struct {
+	usersToList          []models.User
+	listUsersError       error
 	storedUser           models.User
 	requestedUserID      int
 	getUserByIDCallCount int
@@ -35,7 +37,7 @@ func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int)
 }
 
 func (repository *userRepositoryStub) ListUsers(context.Context) ([]models.User, error) {
-	return nil, nil
+	return repository.usersToList, repository.listUsersError
 }
 func (repository *userRepositoryStub) CreateUser(_ context.Context, user models.User) (models.User, error) {
 	repository.createUserCallCount++
@@ -69,6 +71,43 @@ func (repository *userRepositoryStub) DeleteUser(_ context.Context, userID int) 
 	}
 	delete(repository.users, userID)
 	return nil
+}
+
+// TestListUsers проверяет успешное получение списка пользователей через сервис.
+func TestListUsers(t *testing.T) {
+	t.Log("Проверяется получение полного списка пользователей через сервис")
+	expectedUsers := []models.User{
+		{ID: 1, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
+		{ID: 2, Name: "Иван Петров", Email: "ivan.petrov@example.com"},
+	}
+	userService := services.CreateUserService(&userRepositoryStub{usersToList: expectedUsers})
+
+	actualUsers, err := userService.ListUsers(context.Background())
+	if err != nil {
+		t.Fatalf("ошибка получения списка пользователей: %v", err)
+	}
+	if len(actualUsers) != len(expectedUsers) {
+		t.Fatalf("получено пользователей: %d, ожидалось: %d", len(actualUsers), len(expectedUsers))
+	}
+	for index, expectedUser := range expectedUsers {
+		if actualUsers[index] != expectedUser {
+			t.Fatalf("пользователь с индексом %d = %+v, ожидался %+v", index, actualUsers[index], expectedUser)
+		}
+	}
+	t.Logf("Сервис вернул %d пользователей; ID: %d, %d", len(actualUsers), actualUsers[0].ID, actualUsers[1].ID)
+}
+
+// TestListUsersReturnsRepositoryError проверяет возврат ошибки хранилища при получении списка.
+func TestListUsersReturnsRepositoryError(t *testing.T) {
+	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при получении списка пользователей")
+	expectedError := errors.New("ошибка чтения списка пользователей")
+	userService := services.CreateUserService(&userRepositoryStub{listUsersError: expectedError})
+
+	_, err := userService.ListUsers(context.Background())
+	if !errors.Is(err, expectedError) {
+		t.Fatalf("ошибка получения списка пользователей = %v, ожидалась ошибка хранилища %v", err, expectedError)
+	}
+	t.Logf("Ошибка хранилища возвращена вызывающему коду: %v", err)
 }
 
 // TestGetUserByID проверяет получение пользователя по его идентификатору
