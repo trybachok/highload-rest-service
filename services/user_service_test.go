@@ -2,6 +2,7 @@ package services_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"highload-rest-service/models"
@@ -13,6 +14,10 @@ type userRepositoryStub struct {
 	storedUser           models.User
 	requestedUserID      int
 	getUserByIDCallCount int
+	createdUser          models.User
+	createUserResult     models.User
+	createUserError      error
+	createUserCallCount  int
 }
 
 func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
@@ -25,6 +30,14 @@ func (repository *userRepositoryStub) ListUsers(context.Context) ([]models.User,
 	return nil, nil
 }
 func (repository *userRepositoryStub) CreateUser(_ context.Context, user models.User) (models.User, error) {
+	repository.createdUser = user
+	repository.createUserCallCount++
+	if repository.createUserError != nil {
+		return models.User{}, repository.createUserError
+	}
+	if repository.createUserResult.ID != 0 {
+		return repository.createUserResult, nil
+	}
 	return user, nil
 }
 func (repository *userRepositoryStub) UpdateUser(_ context.Context, userID int, user models.User) (models.User, error) {
@@ -32,7 +45,7 @@ func (repository *userRepositoryStub) UpdateUser(_ context.Context, userID int, 
 }
 func (repository *userRepositoryStub) DeleteUser(context.Context, int) error { return nil }
 
-// TestGetUserByID проверяет получение пользователя по его идентификатору.
+// TestGetUserByID проверяет получение пользователя по его идентификатору
 func TestGetUserByID(t *testing.T) {
 	const expectedUserID = 42
 	expectedUser := models.User{ID: expectedUserID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
@@ -53,5 +66,82 @@ func TestGetUserByID(t *testing.T) {
 	}
 	if userRepository.requestedUserID != expectedUserID {
 		t.Errorf("хранилище получило идентификатор %d, ожидался %d", userRepository.requestedUserID, expectedUserID)
+	}
+}
+
+// TestCreateUser проверяет передачу корректных данных в хранилище и возврат созданного пользователя
+func TestCreateUser(t *testing.T) {
+	userToCreate := models.User{Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
+	expectedCreatedUser := models.User{
+		ID:    42,
+		Name:  userToCreate.Name,
+		Email: userToCreate.Email,
+	}
+	userRepository := &userRepositoryStub{createUserResult: expectedCreatedUser}
+	userService := services.CreateUserService(userRepository)
+
+	actualCreatedUser, err := userService.CreateUser(context.Background(), userToCreate)
+	if err != nil {
+		t.Fatalf("ошибка создания пользователя: %v", err)
+	}
+	if actualCreatedUser != expectedCreatedUser {
+		t.Errorf("создан пользователь %+v, ожидался %+v", actualCreatedUser, expectedCreatedUser)
+	}
+	if userRepository.createdUser != userToCreate {
+		t.Errorf("в хранилище передан пользователь %+v, ожидался %+v", userRepository.createdUser, userToCreate)
+	}
+	if userRepository.createUserCallCount != 1 {
+		t.Errorf("число вызовов сохранения пользователя: %d, ожидался 1 вызов", userRepository.createUserCallCount)
+	}
+}
+
+// TestCreateUserRejectsInvalidUser проверяет, что некорректный пользователь не передаётся в хранилище
+func TestCreateUserRejectsInvalidUser(t *testing.T) {
+	testCases := []struct {
+		name          string
+		userToCreate  models.User
+		expectedError error
+	}{
+		{
+			name:          "имя короче минимальной длины",
+			userToCreate:  models.User{Name: "А", Email: "anna@example.com"},
+			expectedError: models.ErrInvalidUser,
+		},
+		{
+			name:          "неверный адрес электронной почты",
+			userToCreate:  models.User{Name: "Анна", Email: "не адрес"},
+			expectedError: models.ErrInvalidEmail,
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			userRepository := &userRepositoryStub{}
+			userService := services.CreateUserService(userRepository)
+
+			_, err := userService.CreateUser(context.Background(), testCase.userToCreate)
+			if !errors.Is(err, testCase.expectedError) {
+				t.Fatalf("ошибка создания пользователя = %v, ожидалась %v", err, testCase.expectedError)
+			}
+			if userRepository.createUserCallCount != 0 {
+				t.Errorf("хранилище вызвано %d раз для некорректного пользователя", userRepository.createUserCallCount)
+			}
+		})
+	}
+}
+
+// TestCreateUserReturnsRepositoryError проверяет передачу ошибки сохранения вызывающему коду.
+func TestCreateUserReturnsRepositoryError(t *testing.T) {
+	expectedError := errors.New("ошибка сохранения пользователя")
+	userRepository := &userRepositoryStub{createUserError: expectedError}
+	userService := services.CreateUserService(userRepository)
+	userToCreate := models.User{Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
+
+	_, err := userService.CreateUser(context.Background(), userToCreate)
+	if !errors.Is(err, expectedError) {
+		t.Fatalf("ошибка создания пользователя = %v, ожидалась ошибка хранилища %v", err, expectedError)
+	}
+	if userRepository.createUserCallCount != 1 {
+		t.Errorf("число вызовов сохранения пользователя: %d, ожидался 1 вызов", userRepository.createUserCallCount)
 	}
 }
