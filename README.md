@@ -137,11 +137,37 @@ curl http://localhost:8080/metrics
 curl http://localhost:8080/api/users
 ```
 
-
-
 Получение пользователя по ID:
 
 ```bash
 curl http://localhost:8080/api/users/1
 ```
+
+## Примеры команд для создания, обновления и удаления пользователя
+
+Создать пользователя:
+
+```bash
+curl -i -X POST http://localhost:8080/api/users \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Анна Смирнова","email":"anna@example.com"}'
+```
+
+В ответе `201 Created` будет созданный пользователь и его `id`. Подставьте этот ID вместо `1` в командах ниже.
+
+Обновить пользователя:
+
+```bash
+curl -i -X PUT http://localhost:8080/api/users/1 \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Анна Петрова","email":"anna.petrova@example.com"}'
+```
+
+Удалить пользователя:
+
+```bash
+curl -i -X DELETE http://localhost:8080/api/users/1
+```
+
+Успешное удаление возвращает `204 No Content`.
 
