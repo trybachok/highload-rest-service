@@ -1,0 +1,15 @@
+apiVersion: monitoring.coreos.com/v1alpha1
+kind: ScrapeConfig
+metadata:
+  name: highload-rest-service
+  namespace: monitoring
+  labels:
+    release: prometheus
+spec:
+  scrapeInterval: 15s
+  metricsPath: /metrics
+  staticConfigs:
+    - targets:
+        - host.docker.internal:8080
+      labels:
+        application: highload-rest-service
