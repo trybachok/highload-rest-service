@@ -112,6 +112,42 @@ func TestUserRoutesMatchCrudContract(t *testing.T) {
 	}
 }
 
+// TestUserRoutesReturnDocumentedRoutingErrors проверяет JSON-ошибки для неизвестных путей и методов.
+func TestUserRoutesReturnDocumentedRoutingErrors(t *testing.T) {
+	router := mux.NewRouter()
+	CreateUserHandler(&userServiceStub{}).RegisterRoutes(router)
+	testCases := []struct {
+		name       string
+		method     string
+		path       string
+		wantStatus int
+	}{
+		{name: "неизвестный путь", method: http.MethodGet, path: "/api/unknown", wantStatus: http.StatusNotFound},
+		{name: "неподдерживаемый метод", method: http.MethodPatch, path: "/api/users", wantStatus: http.StatusMethodNotAllowed},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			request := httptest.NewRequest(testCase.method, testCase.path, nil)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != testCase.wantStatus {
+				t.Fatalf("HTTP-статус = %d, ожидался %d", response.Code, testCase.wantStatus)
+			}
+			if contentType := response.Header().Get("Content-Type"); contentType != "application/json" {
+				t.Errorf("Content-Type = %q, ожидался application/json", contentType)
+			}
+			var responseBody map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &responseBody); err != nil {
+				t.Fatalf("ответ об ошибке не является JSON: %v", err)
+			}
+			if responseBody["message"] == "" {
+				t.Error("в JSON-ответе отсутствует описание ошибки")
+			}
+		})
+	}
+}
+
 // TestCreateUserRejectsInvalidRequest проверяет строгую проверку JSON, Content-Type и полей пользователя.
 func TestCreateUserRejectsInvalidRequest(t *testing.T) {
 	testCases := []struct {

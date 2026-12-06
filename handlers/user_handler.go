@@ -43,6 +43,12 @@ func (handler UserHandler) RegisterRoutes(router *mux.Router) {
 	router.HandleFunc("/api/users/{id}", handler.getUserByID).Methods(http.MethodGet)
 	router.HandleFunc("/api/users/{id}", handler.updateUser).Methods(http.MethodPut)
 	router.HandleFunc("/api/users/{id}", handler.deleteUser).Methods(http.MethodDelete)
+	router.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeAPIError(w, http.StatusMethodNotAllowed, "Метод запроса для этого пути не поддерживается.")
+	})
+	router.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeAPIError(w, http.StatusNotFound, "Запрошенный путь не найден.")
+	})
 }
 
 func (handler UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +291,7 @@ func writeAPIError(w http.ResponseWriter, statusCode int, message string) {
 func writeJSON(w http.ResponseWriter, statusCode int, value any) {
 	responseBody, err := json.Marshal(value)
 	if err != nil {
-		http.Error(w, "Не удалось сформировать ответ.", http.StatusInternalServerError)
+		writeAPIError(w, http.StatusInternalServerError, "Не удалось сформировать ответ.")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

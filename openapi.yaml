@@ -5,7 +5,8 @@ info:
   description: >-
     Контракт HTTP API микросервиса для получения списка пользователей,
     получения пользователя по идентификатору, создания, обновления и удаления.
-    Параметры запроса не предусмотрены.
+    Параметры запроса не предусмотрены; их передача приводит к ответу 400.
+    Неизвестный путь возвращает 404, неподдерживаемый метод существующего пути 405.
 servers:
   - url: http://localhost:{port}
     description: Адрес локально запущенного сервиса
@@ -32,6 +33,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     post:
       operationId: createUser
       summary: Создать пользователя
@@ -64,6 +67,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
   /api/users/{id}:
     parameters:
       - name: id
@@ -74,6 +79,7 @@ paths:
           type: integer
           format: int64
           minimum: 1
+          maximum: 9223372036854775807
         example: 42
     get:
       operationId: getUserById
@@ -92,6 +98,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     put:
       operationId: updateUser
       summary: Обновить пользователя
@@ -120,6 +128,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
     delete:
       operationId: deleteUser
       summary: Удалить пользователя
@@ -133,6 +143,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalServerError'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
 components:
   schemas:
     User:
@@ -148,6 +160,7 @@ components:
           type: integer
           format: int64
           minimum: 1
+          maximum: 9223372036854775807
           description: Уникальный положительный идентификатор, присвоенный сервером
           example: 42
         name:
@@ -177,7 +190,8 @@ components:
           type: string
           format: email
           minLength: 1
-          description: Обязательный корректный адрес электронной почты без отображаемого имени
+          pattern: '^[^<>]*@[^<>]*$'
+          description: Обязательный корректный адрес электронной почты, проверяемый обработчиком Go без отображаемого имени
           example: anna.ivanova@example.com
     Error:
       type: object
@@ -217,6 +231,12 @@ components:
             $ref: '#/components/schemas/Error'
     InternalServerError:
       description: Внутренняя ошибка при обработке запроса
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    MethodNotAllowed:
+      description: Метод запроса не поддерживается для указанного пути
       content:
         application/json:
           schema:
