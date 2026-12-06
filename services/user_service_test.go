@@ -1,9 +1,11 @@
 package services_test
 
 import (
+	"context"
 	"testing"
 
 	"highload-rest-service/models"
+	"highload-rest-service/repositories"
 	"highload-rest-service/services"
 )
 
@@ -13,20 +15,32 @@ type userRepositoryStub struct {
 	getUserByIDCallCount int
 }
 
-func (repository *userRepositoryStub) GetUserByID(userID int) (models.User, error) {
+func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
 	repository.requestedUserID = userID
 	repository.getUserByIDCallCount++
 	return repository.storedUser, nil
 }
+
+func (repository *userRepositoryStub) ListUsers(context.Context) ([]models.User, error) {
+	return nil, nil
+}
+func (repository *userRepositoryStub) CreateUser(_ context.Context, user models.User) (models.User, error) {
+	return user, nil
+}
+func (repository *userRepositoryStub) UpdateUser(_ context.Context, userID int, user models.User) (models.User, error) {
+	return user, nil
+}
+func (repository *userRepositoryStub) DeleteUser(context.Context, int) error { return nil }
 
 // TestGetUserByID проверяет получение пользователя по его идентификатору.
 func TestGetUserByID(t *testing.T) {
 	const expectedUserID = 42
 	expectedUser := models.User{ID: expectedUserID, Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
 	userRepository := &userRepositoryStub{storedUser: expectedUser}
-	userService := services.CreateUserService(userRepository)
+	var repositoryContract repositories.UserRepository = userRepository
+	userService := services.CreateUserService(repositoryContract)
 
-	actualUser, err := userService.GetUserByID(expectedUserID)
+	actualUser, err := userService.GetUserByID(context.Background(), expectedUserID)
 	if err != nil {
 		t.Fatalf("ошибка получения пользователя по идентификатору: %v", err)
 	}

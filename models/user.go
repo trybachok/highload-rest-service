@@ -5,7 +5,8 @@ import (
 	"strings"
 )
 
-var ErrInvalidUser = errors.New("user name and email are required")
+var ErrInvalidUser = errors.New("имя и адрес электронной почты пользователя обязательны")
+var ErrUserNotFound = errors.New("пользователь не найден")
 
 // User содержит данные пользователя, передаваемые через REST API
 type User struct {

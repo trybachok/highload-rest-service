@@ -8,7 +8,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/highload-rest-serv
 
 FROM alpine:3.22
 
-RUN addgroup -S app && adduser -S -G app app
+RUN addgroup -S app && adduser -S -G app app && mkdir /data && chown app:app /data
 COPY --from=build /out/highload-rest-service /usr/local/bin/highload-rest-service
 USER app
 EXPOSE 8080
