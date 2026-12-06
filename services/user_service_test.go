@@ -14,8 +14,7 @@ type userRepositoryStub struct {
 	storedUser           models.User
 	requestedUserID      int
 	getUserByIDCallCount int
-	createdUser          models.User
-	createUserResult     models.User
+	users                map[int]models.User
 	createUserError      error
 	createUserCallCount  int
 }
@@ -23,6 +22,9 @@ type userRepositoryStub struct {
 func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
 	repository.requestedUserID = userID
 	repository.getUserByIDCallCount++
+	if user, exists := repository.users[userID]; exists {
+		return user, nil
+	}
 	return repository.storedUser, nil
 }
 
@@ -30,14 +32,15 @@ func (repository *userRepositoryStub) ListUsers(context.Context) ([]models.User,
 	return nil, nil
 }
 func (repository *userRepositoryStub) CreateUser(_ context.Context, user models.User) (models.User, error) {
-	repository.createdUser = user
 	repository.createUserCallCount++
 	if repository.createUserError != nil {
 		return models.User{}, repository.createUserError
 	}
-	if repository.createUserResult.ID != 0 {
-		return repository.createUserResult, nil
+	if repository.users == nil {
+		repository.users = make(map[int]models.User)
 	}
+	user.ID = 42
+	repository.users[user.ID] = user
 	return user, nil
 }
 func (repository *userRepositoryStub) UpdateUser(_ context.Context, userID int, user models.User) (models.User, error) {
@@ -72,26 +75,31 @@ func TestGetUserByID(t *testing.T) {
 // TestCreateUser проверяет передачу корректных данных в хранилище и возврат созданного пользователя
 func TestCreateUser(t *testing.T) {
 	userToCreate := models.User{Name: "Анна Иванова", Email: "anna.ivanova@example.com"}
-	expectedCreatedUser := models.User{
-		ID:    42,
-		Name:  userToCreate.Name,
-		Email: userToCreate.Email,
-	}
-	userRepository := &userRepositoryStub{createUserResult: expectedCreatedUser}
+	userRepository := &userRepositoryStub{}
 	userService := services.CreateUserService(userRepository)
 
-	actualCreatedUser, err := userService.CreateUser(context.Background(), userToCreate)
+	createdUser, err := userService.CreateUser(context.Background(), userToCreate)
 	if err != nil {
 		t.Fatalf("ошибка создания пользователя: %v", err)
 	}
-	if actualCreatedUser != expectedCreatedUser {
-		t.Errorf("создан пользователь %+v, ожидался %+v", actualCreatedUser, expectedCreatedUser)
+	if createdUser.ID <= 0 {
+		t.Fatalf("созданному пользователю присвоен некорректный идентификатор: %d", createdUser.ID)
 	}
-	if userRepository.createdUser != userToCreate {
-		t.Errorf("в хранилище передан пользователь %+v, ожидался %+v", userRepository.createdUser, userToCreate)
+
+	actualUser, err := userService.GetUserByID(context.Background(), createdUser.ID)
+	if err != nil {
+		t.Fatalf("ошибка получения созданного пользователя по идентификатору %d: %v", createdUser.ID, err)
+	}
+	expectedUser := userToCreate
+	expectedUser.ID = createdUser.ID
+	if actualUser != expectedUser {
+		t.Errorf("получен пользователь %+v, ожидался %+v", actualUser, expectedUser)
 	}
 	if userRepository.createUserCallCount != 1 {
 		t.Errorf("число вызовов сохранения пользователя: %d, ожидался 1 вызов", userRepository.createUserCallCount)
+	}
+	if userRepository.getUserByIDCallCount != 1 {
+		t.Errorf("число вызовов получения созданного пользователя: %d, ожидался 1 вызов", userRepository.getUserByIDCallCount)
 	}
 }
 
