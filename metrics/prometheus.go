@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -20,16 +21,31 @@ var (
 		Help:    "Длительность обработки HTTP-запросов в секундах.",
 		Buckets: prometheus.DefBuckets,
 	}, []string{"method", "endpoint"})
+
+	httpErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "http_errors_total",
+		Help: "Количество HTTP-ответов с кодом 4xx или 5xx.",
+	}, []string{"method", "endpoint", "status_code"})
+
+	asyncErrorEventsDroppedTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "async_error_events_dropped_total",
+		Help: "Количество HTTP-ошибок, не помещённых в очередь фоновой обработки.",
+	})
 )
 
 func init() {
-	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration)
+	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration, httpErrorsTotal, asyncErrorEventsDroppedTotal)
 }
 
 // RegisterRoutes подключает сбор метрик и HTTP-эндпоинт Prometheus.
 func RegisterRoutes(router *mux.Router) {
 	router.Use(prometheusMiddleware)
 	router.Handle("/metrics", promhttp.Handler()).Methods(http.MethodGet)
+}
+
+// RecordAsyncErrorDropped увеличивает счётчик переполнения очереди фоновой обработки.
+func RecordAsyncErrorDropped() {
+	asyncErrorEventsDroppedTotal.Inc()
 }
 
 func prometheusMiddleware(next http.Handler) http.Handler {
@@ -40,15 +56,47 @@ func prometheusMiddleware(next http.Handler) http.Handler {
 				endpoint = routeTemplate
 			}
 		}
-		if endpoint == "/metrics" {
-			next.ServeHTTP(responseWriter, request)
-			return
-		}
-
+		isMetricsEndpoint := endpoint == "/metrics"
 		method := request.Method
 		startedAt := time.Now()
-		httpRequestsTotal.WithLabelValues(method, endpoint).Inc()
-		next.ServeHTTP(responseWriter, request)
-		httpRequestDuration.WithLabelValues(method, endpoint).Observe(time.Since(startedAt).Seconds())
+		if !isMetricsEndpoint {
+			httpRequestsTotal.WithLabelValues(method, endpoint).Inc()
+		}
+		statusWriter := &responseStatusWriter{ResponseWriter: responseWriter}
+		next.ServeHTTP(statusWriter, request)
+		statusCode := statusWriter.statusCode
+		if statusCode == 0 {
+			statusCode = http.StatusOK
+		}
+		if statusCode >= http.StatusBadRequest {
+			httpErrorsTotal.WithLabelValues(method, endpoint, strconv.Itoa(statusCode)).Inc()
+		}
+		if !isMetricsEndpoint {
+			httpRequestDuration.WithLabelValues(method, endpoint).Observe(time.Since(startedAt).Seconds())
+		}
 	})
+}
+
+type responseStatusWriter struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (responseWriter *responseStatusWriter) WriteHeader(statusCode int) {
+	if responseWriter.statusCode != 0 {
+		return
+	}
+	responseWriter.statusCode = statusCode
+	responseWriter.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (responseWriter *responseStatusWriter) Write(body []byte) (int, error) {
+	if responseWriter.statusCode == 0 {
+		responseWriter.WriteHeader(http.StatusOK)
+	}
+	return responseWriter.ResponseWriter.Write(body)
+}
+
+func (responseWriter *responseStatusWriter) Unwrap() http.ResponseWriter {
+	return responseWriter.ResponseWriter
 }

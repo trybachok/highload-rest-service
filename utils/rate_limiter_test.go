@@ -1,7 +1,6 @@
 package utils_test
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -21,15 +20,12 @@ func TestRateLimiterAllowsFiveHundredConcurrentRequests(t *testing.T) {
 		t.Fatalf("не удалось создать ограничитель запросов: %v", err)
 	}
 
-	server := httptest.NewServer(rateLimiter.Middleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+	handler := rateLimiter.Middleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
 		responseWriter.WriteHeader(http.StatusNoContent)
-	})))
-	defer server.Close()
+	}))
 
-	client := &http.Client{Timeout: 5 * time.Second}
 	startRequests := make(chan struct{})
 	responseStatuses := make(chan int, requestCount)
-	requestErrors := make(chan error, requestCount)
 	var workers sync.WaitGroup
 	startedAt := time.Now()
 
@@ -39,32 +35,16 @@ func TestRateLimiterAllowsFiveHundredConcurrentRequests(t *testing.T) {
 			defer workers.Done()
 			<-startRequests
 
-			request, requestError := http.NewRequestWithContext(context.Background(), http.MethodGet, server.URL, nil)
-			if requestError != nil {
-				requestErrors <- requestError
-				return
-			}
-			response, requestError := client.Do(request)
-			if requestError != nil {
-				requestErrors <- requestError
-				return
-			}
-			if requestError = response.Body.Close(); requestError != nil {
-				requestErrors <- requestError
-				return
-			}
-			responseStatuses <- response.StatusCode
+			responseRecorder := httptest.NewRecorder()
+			handler.ServeHTTP(responseRecorder, httptest.NewRequest(http.MethodGet, "/health", nil))
+			responseStatuses <- responseRecorder.Code
 		}()
 	}
 
 	close(startRequests)
 	workers.Wait()
 	close(responseStatuses)
-	close(requestErrors)
 
-	for requestError := range requestErrors {
-		t.Errorf("не удалось выполнить параллельный запрос: %v", requestError)
-	}
 	completedRequests := 0
 	for statusCode := range responseStatuses {
 		completedRequests++
@@ -89,21 +69,15 @@ func TestRateLimiterRejectsExcessRequestsWithoutWaiting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("не удалось создать ограничитель запросов: %v", err)
 	}
-	server := httptest.NewServer(rateLimiter.Middleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+	handler := rateLimiter.Middleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
 		responseWriter.WriteHeader(http.StatusNoContent)
-	})))
-	defer server.Close()
+	}))
 
 	for requestNumber, expectedStatus := range []int{http.StatusNoContent, http.StatusTooManyRequests} {
-		response, requestError := http.Get(server.URL)
-		if requestError != nil {
-			t.Fatalf("не удалось выполнить запрос %d: %v", requestNumber+1, requestError)
-		}
-		if closeError := response.Body.Close(); closeError != nil {
-			t.Errorf("не удалось закрыть тело ответа на запрос %d: %v", requestNumber+1, closeError)
-		}
-		if response.StatusCode != expectedStatus {
-			t.Errorf("HTTP-статус запроса %d = %d, ожидался %d", requestNumber+1, response.StatusCode, expectedStatus)
+		responseRecorder := httptest.NewRecorder()
+		handler.ServeHTTP(responseRecorder, httptest.NewRequest(http.MethodGet, "/health", nil))
+		if responseRecorder.Code != expectedStatus {
+			t.Errorf("HTTP-статус запроса %d = %d, ожидался %d", requestNumber+1, responseRecorder.Code, expectedStatus)
 		}
 	}
 	t.Log("Первый запрос обработан, второй сразу отклонён с HTTP 429")

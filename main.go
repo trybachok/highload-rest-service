@@ -59,13 +59,18 @@ func run() (runError error) {
 	auditService := services.CreateAuditService(auditLogger)
 	userService := services.CreateUserService(userRepository, auditService)
 	userHandler := handlers.CreateUserHandler(userService)
+	asyncErrorService, err := services.CreateAsyncErrorService(utils.NewHTTPErrorLogger(), 1024, metrics.RecordAsyncErrorDropped)
+	if err != nil {
+		return fmt.Errorf("не удалось создать фоновый обработчик HTTP-ошибок: %w", err)
+	}
+	defer asyncErrorService.Close()
 	rateLimiter, err := utils.CreateRateLimiter(config.rateLimitRPS)
 	if err != nil {
 		return fmt.Errorf("не удалось создать ограничитель запросов: %w", err)
 	}
 
 	router := mux.NewRouter()
-	router.Use(utils.HTTPRequestLoggingMiddleware)
+	router.Use(utils.HTTPRequestLoggingMiddleware(asyncErrorService.HandleHTTPError))
 	metrics.RegisterRoutes(router)
 	router.Use(rateLimiter.Middleware)
 	userHandler.RegisterRoutes(router)

@@ -11,6 +11,12 @@ import (
 	"highload-rest-service/utils"
 )
 
+type handledHTTPError struct {
+	method     string
+	path       string
+	statusCode int
+}
+
 // TestHTTPRequestLoggingMiddlewareLogsRequestAnd429Response проверяет журналирование HTTP-статуса, метода и пути ответа 429.
 func TestHTTPRequestLoggingMiddlewareLogsRequestAnd429Response(t *testing.T) {
 	t.Log("Проверяется запись HTTP-метода, пути и ответа 429 в стандартный журнал приложения")
@@ -20,7 +26,11 @@ func TestHTTPRequestLoggingMiddlewareLogsRequestAnd429Response(t *testing.T) {
 	log.SetOutput(&capturedLogs)
 	defer log.SetOutput(previousOutput)
 
-	handler := utils.HTTPRequestLoggingMiddleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+	handledErrors := make(chan handledHTTPError, 1)
+	requestLoggingMiddleware := utils.HTTPRequestLoggingMiddleware(func(method string, path string, statusCode int) {
+		handledErrors <- handledHTTPError{method: method, path: path, statusCode: statusCode}
+	})
+	handler := requestLoggingMiddleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
 		http.Error(responseWriter, "превышен лимит запросов", http.StatusTooManyRequests)
 	}))
 	request := httptest.NewRequest(http.MethodGet, "/health?token=secret", nil)
@@ -29,6 +39,14 @@ func TestHTTPRequestLoggingMiddlewareLogsRequestAnd429Response(t *testing.T) {
 
 	if response.Code != http.StatusTooManyRequests {
 		t.Fatalf("HTTP-статус ответа = %d, ожидался %d", response.Code, http.StatusTooManyRequests)
+	}
+	select {
+	case actualError := <-handledErrors:
+		if actualError != (handledHTTPError{method: http.MethodGet, path: "/health", statusCode: http.StatusTooManyRequests}) {
+			t.Errorf("в асинхронную обработку передано событие %+v, ожидался GET /health со статусом 429", actualError)
+		}
+	default:
+		t.Error("ответ HTTP 429 не передан в асинхронную обработку ошибок")
 	}
 	logEntry := capturedLogs.String()
 	for _, expectedValue := range []string{"метод=GET", `путь="/health"`, "статус=429", "длительность="} {
@@ -51,7 +69,8 @@ func TestHTTPRequestLoggingMiddlewareLogsImplicitSuccess(t *testing.T) {
 	log.SetOutput(&capturedLogs)
 	defer log.SetOutput(previousOutput)
 
-	handler := utils.HTTPRequestLoggingMiddleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
+	requestLoggingMiddleware := utils.HTTPRequestLoggingMiddleware(nil)
+	handler := requestLoggingMiddleware(http.HandlerFunc(func(responseWriter http.ResponseWriter, _ *http.Request) {
 		_, writeError := responseWriter.Write([]byte("ok"))
 		if writeError != nil {
 			t.Errorf("не удалось записать тестовый ответ: %v", writeError)
