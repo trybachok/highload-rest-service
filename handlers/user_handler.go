@@ -9,12 +9,14 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"highload-rest-service/models"
 	"highload-rest-service/services"
+	"highload-rest-service/utils"
 
 	"github.com/gorilla/mux"
 )
@@ -51,13 +53,31 @@ func (handler UserHandler) RegisterRoutes(router *mux.Router) []*mux.Route {
 		router.HandleFunc("/api/users/{id}", handler.updateUser).Methods(http.MethodPut),
 		router.HandleFunc("/api/users/{id}", handler.deleteUser).Methods(http.MethodDelete),
 	}
-	router.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	router.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Allow", strings.Join(allowedMethods(router, r), ", "))
 		writeAPIError(w, http.StatusMethodNotAllowed, "Метод запроса для этого пути не поддерживается.")
 	})
 	router.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "Запрошенный путь не найден.")
 	})
 	return userRoutes
+}
+
+func allowedMethods(router *mux.Router, request *http.Request) []string {
+	probe := *request
+	var allowed []string
+	_ = router.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		methods, _ := route.GetMethods()
+		for _, method := range methods {
+			probe.Method = method
+			if route.Match(&probe, &mux.RouteMatch{}) {
+				allowed = append(allowed, method)
+			}
+		}
+		return nil
+	})
+	slices.Sort(allowed)
+	return slices.Compact(allowed)
 }
 
 func (handler UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {
@@ -71,6 +91,7 @@ func (handler UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, services.ErrInvalidUserPage) {
 			writeAPIError(w, http.StatusBadRequest, err.Error())
 		} else {
+			utils.RecordRequestError(r, "list_users", err)
 			writeAPIError(w, http.StatusInternalServerError, "Не удалось получить список пользователей.")
 		}
 		return
@@ -78,7 +99,7 @@ func (handler UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {
 	if nextAfterID != 0 {
 		w.Header().Set("Link", fmt.Sprintf(`</api/users?after_id=%d&limit=%d>; rel="next"`, nextAfterID, limit))
 	}
-	writeJSON(w, http.StatusOK, users)
+	writeUserJSON(w, r, http.StatusOK, users)
 }
 
 func parseUserPage(rawQuery string) (afterID, limit int, err error) {
@@ -115,10 +136,10 @@ func (handler UserHandler) getUserByID(w http.ResponseWriter, r *http.Request) {
 
 	user, err := handler.users.GetUserByID(r.Context(), userID)
 	if err != nil {
-		handleServiceError(w, err)
+		handleServiceError(w, r, "get_user", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, user)
+	writeUserJSON(w, r, http.StatusOK, user)
 }
 
 func (handler UserHandler) createUser(w http.ResponseWriter, r *http.Request) {
@@ -132,11 +153,11 @@ func (handler UserHandler) createUser(w http.ResponseWriter, r *http.Request) {
 
 	createdUser, err := handler.users.CreateUser(r.Context(), user)
 	if err != nil {
-		handleServiceError(w, err)
+		handleServiceError(w, r, "create_user", err)
 		return
 	}
 	w.Header().Set("Location", "/api/users/"+strconv.Itoa(createdUser.ID))
-	writeJSON(w, http.StatusCreated, createdUser)
+	writeUserJSON(w, r, http.StatusCreated, createdUser)
 }
 
 func (handler UserHandler) updateUser(w http.ResponseWriter, r *http.Request) {
@@ -154,10 +175,10 @@ func (handler UserHandler) updateUser(w http.ResponseWriter, r *http.Request) {
 
 	updatedUser, err := handler.users.UpdateUser(r.Context(), userID, user)
 	if err != nil {
-		handleServiceError(w, err)
+		handleServiceError(w, r, "update_user", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updatedUser)
+	writeUserJSON(w, r, http.StatusOK, updatedUser)
 }
 
 func (handler UserHandler) deleteUser(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +190,7 @@ func (handler UserHandler) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := handler.users.DeleteUser(r.Context(), userID); err != nil {
-		handleServiceError(w, err)
+		handleServiceError(w, r, "delete_user", err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -206,6 +227,7 @@ func decodeUserInput(w http.ResponseWriter, r *http.Request) (models.User, bool)
 	contentTypes := r.Header.Values("Content-Type")
 	if len(contentTypes) != 1 {
 		if err := bodyReader.Close(); err != nil {
+			utils.RecordRequestError(r, "close_request_body", err)
 			writeAPIError(w, http.StatusInternalServerError, "Не удалось закрыть тело запроса.")
 			return models.User{}, false
 		}
@@ -215,6 +237,7 @@ func decodeUserInput(w http.ResponseWriter, r *http.Request) (models.User, bool)
 	mediaType, _, err := mime.ParseMediaType(contentTypes[0])
 	if err != nil || mediaType != "application/json" {
 		if err := bodyReader.Close(); err != nil {
+			utils.RecordRequestError(r, "close_request_body", err)
 			writeAPIError(w, http.StatusInternalServerError, "Не удалось закрыть тело запроса.")
 			return models.User{}, false
 		}
@@ -229,6 +252,7 @@ func decodeUserInput(w http.ResponseWriter, r *http.Request) (models.User, bool)
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			writeAPIError(w, http.StatusRequestEntityTooLarge, "Размер тела запроса не должен превышать 1 МиБ.")
 		} else if closeError != nil && readError == nil {
+			utils.RecordRequestError(r, "close_request_body", closeError)
 			writeAPIError(w, http.StatusInternalServerError, "Не удалось закрыть тело запроса.")
 		} else {
 			writeAPIError(w, http.StatusBadRequest, "Не удалось прочитать тело запроса.")
@@ -314,28 +338,36 @@ func decodeStrictUserInput(body []byte) (userInput, error) {
 	return input, nil
 }
 
-func handleServiceError(w http.ResponseWriter, err error) {
+func handleServiceError(w http.ResponseWriter, r *http.Request, operation string, err error) {
 	switch {
 	case errors.Is(err, services.ErrInvalidUserID), errors.Is(err, models.ErrInvalidUser), errors.Is(err, models.ErrInvalidEmail):
 		writeAPIError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, services.ErrUserNotFound):
 		writeAPIError(w, http.StatusNotFound, err.Error())
 	default:
+		utils.RecordRequestError(r, operation, err)
 		writeAPIError(w, http.StatusInternalServerError, "Внутренняя ошибка сервера.")
 	}
 }
 
 func writeAPIError(w http.ResponseWriter, statusCode int, message string) {
-	writeJSON(w, statusCode, apiError{Message: message})
+	_ = writeJSON(w, statusCode, apiError{Message: message})
 }
 
-func writeJSON(w http.ResponseWriter, statusCode int, value any) {
+func writeUserJSON(w http.ResponseWriter, r *http.Request, statusCode int, value any) {
+	if err := writeJSON(w, statusCode, value); err != nil {
+		utils.RecordRequestError(r, "encode_response", err)
+		writeAPIError(w, http.StatusInternalServerError, "Не удалось сформировать ответ.")
+	}
+}
+
+func writeJSON(w http.ResponseWriter, statusCode int, value any) error {
 	responseBody, err := json.Marshal(value)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "Не удалось сформировать ответ.")
-		return
+		return err
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 	_, _ = w.Write(append(responseBody, '\n'))
+	return nil
 }

@@ -99,7 +99,7 @@ func run(stopContext context.Context) (runError error) {
 	}
 	userService := services.CreateUserService(userRepository, auditService)
 	router := newApplicationRouter(userService, rateLimiter, userRepository.CheckReady, asyncErrorService.HandleHTTPError)
-	server := newHTTPServer(net.JoinHostPort(config.host, strconv.Itoa(config.port)), bearerAuth(router))
+	server := newHTTPServer(net.JoinHostPort(config.host, strconv.Itoa(config.port)), utils.RequestIDMiddleware(bearerAuth(router)))
 	log.Printf("HTTP-сервер запущен на %s", server.Addr)
 	serverDone := make(chan error, 1)
 	go func() { serverDone <- server.ListenAndServe() }()
@@ -125,10 +125,11 @@ func newApplicationRouter(
 	userService services.UserService,
 	rateLimiter *utils.RateLimiter,
 	checkReady func(context.Context) error,
-	handleHTTPError func(string, string, int),
+	handleHTTPError func(services.HTTPErrorEvent),
 ) *mux.Router {
 	router := mux.NewRouter()
-	router.Use(utils.HTTPRequestLoggingMiddleware(handleHTTPError))
+	requestLogging := utils.HTTPRequestLoggingMiddleware(handleHTTPError)
+	router.Use(requestLogging)
 	metrics.RegisterRoutes(router)
 	for _, route := range handlers.CreateUserHandler(userService).RegisterRoutes(router) {
 		route.Handler(rateLimiter.Middleware(route.GetHandler()))
@@ -140,11 +141,19 @@ func newApplicationRouter(
 		ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
 		defer cancel()
 		if err := checkReady(ctx); err != nil {
+			utils.RecordRequestError(r, "check_readiness", err)
 			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("ok\n"))
 	}).Methods(http.MethodGet)
+
+	// Gorilla Mux вызывает обработчики ошибок маршрутизации вне цепочки router.Use.
+	wrapRoutingError := func(handler http.Handler) http.Handler {
+		return requestLogging(metrics.RequestMiddleware(rateLimiter.Middleware(handler)))
+	}
+	router.NotFoundHandler = wrapRoutingError(router.NotFoundHandler)
+	router.MethodNotAllowedHandler = wrapRoutingError(router.MethodNotAllowedHandler)
 	return router
 }
 

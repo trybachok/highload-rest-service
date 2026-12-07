@@ -7,18 +7,23 @@ import (
 
 // HTTPErrorLogger записывает ошибочный HTTP-ответ в журнал приложения.
 type HTTPErrorLogger interface {
-	LogHTTPError(method string, path string, statusCode int)
+	LogHTTPError(event HTTPErrorEvent)
 }
 
 // AsyncErrorService передаёт HTTP-ошибки одному фоновому обработчику.
 type AsyncErrorService struct {
-	queue *backgroundQueue[httpErrorEvent]
+	queue *backgroundQueue[HTTPErrorEvent]
 }
 
-type httpErrorEvent struct {
-	method     string
-	path       string
-	statusCode int
+// HTTPErrorEvent содержит безопасные поля для журнала HTTP-ошибок.
+type HTTPErrorEvent struct {
+	Method     string
+	Path       string
+	StatusCode int
+	RequestID  string
+	Operation  string
+	Reason     string
+	SQLiteCode int
 }
 
 // CreateAsyncErrorService создаёт фоновый обработчик с ограниченной очередью.
@@ -29,15 +34,13 @@ func CreateAsyncErrorService(logger HTTPErrorLogger, queueCapacity int, onDrop f
 	if queueCapacity <= 0 {
 		return nil, errors.New("ёмкость очереди HTTP-ошибок должна быть положительной")
 	}
-	queue := newBackgroundQueue(queueCapacity, func(event httpErrorEvent) {
-		logger.LogHTTPError(event.method, event.path, event.statusCode)
-	}, onDrop)
+	queue := newBackgroundQueue(queueCapacity, logger.LogHTTPError, onDrop)
 	return &AsyncErrorService{queue: queue}, nil
 }
 
 // HandleHTTPError помещает ошибку в очередь и сразу возвращает управление HTTP-обработчику.
-func (service *AsyncErrorService) HandleHTTPError(method string, path string, statusCode int) {
-	service.queue.enqueue(httpErrorEvent{method: method, path: path, statusCode: statusCode})
+func (service *AsyncErrorService) HandleHTTPError(event HTTPErrorEvent) {
+	service.queue.enqueue(event)
 }
 
 // DroppedEvents возвращает число событий, не помещённых в заполненную очередь.

@@ -10,18 +10,12 @@ import (
 )
 
 type blockingHTTPErrorLogger struct {
-	started chan loggedHTTPError
+	started chan services.HTTPErrorEvent
 	release chan struct{}
 }
 
-type loggedHTTPError struct {
-	method     string
-	path       string
-	statusCode int
-}
-
-func (logger *blockingHTTPErrorLogger) LogHTTPError(method string, path string, statusCode int) {
-	logger.started <- loggedHTTPError{method: method, path: path, statusCode: statusCode}
+func (logger *blockingHTTPErrorLogger) LogHTTPError(event services.HTTPErrorEvent) {
+	logger.started <- event
 	<-logger.release
 }
 
@@ -30,7 +24,7 @@ func TestAsyncErrorServiceProcessesHTTPErrorInBackground(t *testing.T) {
 	t.Log("Проверяется асинхронная обработка ошибки HTTP без ожидания логгера")
 
 	logger := &blockingHTTPErrorLogger{
-		started: make(chan loggedHTTPError, 1),
+		started: make(chan services.HTTPErrorEvent, 1),
 		release: make(chan struct{}),
 	}
 	var releaseOnce sync.Once
@@ -45,15 +39,19 @@ func TestAsyncErrorServiceProcessesHTTPErrorInBackground(t *testing.T) {
 	}()
 
 	handlerReturned := make(chan struct{})
+	event := services.HTTPErrorEvent{
+		Method: "GET", Path: "/api/users", StatusCode: 500,
+		RequestID: "test-request", Operation: "list_users", Reason: "database_closed",
+	}
 	go func() {
-		errorService.HandleHTTPError("GET", "/health", 500)
+		errorService.HandleHTTPError(event)
 		close(handlerReturned)
 	}()
 
 	select {
 	case actualError := <-logger.started:
-		if actualError != (loggedHTTPError{method: "GET", path: "/health", statusCode: 500}) {
-			t.Errorf("обработана ошибка %+v, ожидалась ошибка GET /health со статусом 500", actualError)
+		if actualError != event {
+			t.Errorf("обработана ошибка %+v, ожидалась %+v", actualError, event)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("асинхронный обработчик не получил HTTP-ошибку за одну секунду")
@@ -74,7 +72,7 @@ func TestAsyncErrorServiceCountsDroppedErrors(t *testing.T) {
 	t.Log("Проверяется, что переполнение ограниченной очереди учитывается и не блокирует HTTP-обработчик")
 
 	logger := &blockingHTTPErrorLogger{
-		started: make(chan loggedHTTPError, 2),
+		started: make(chan services.HTTPErrorEvent, 2),
 		release: make(chan struct{}),
 	}
 	var releaseOnce sync.Once
@@ -91,14 +89,15 @@ func TestAsyncErrorServiceCountsDroppedErrors(t *testing.T) {
 		errorService.Close()
 	}()
 
-	errorService.HandleHTTPError("GET", "/users", 500)
+	event := services.HTTPErrorEvent{Method: "GET", Path: "/users", StatusCode: 500}
+	errorService.HandleHTTPError(event)
 	select {
 	case <-logger.started:
 	case <-time.After(time.Second):
 		t.Fatal("фоновый логгер не начал обработку первой ошибки")
 	}
-	errorService.HandleHTTPError("GET", "/users", 500)
-	errorService.HandleHTTPError("GET", "/users", 500)
+	errorService.HandleHTTPError(event)
+	errorService.HandleHTTPError(event)
 
 	if got := errorService.DroppedEvents(); got != 1 {
 		t.Errorf("число пропущенных событий = %d, ожидалось 1", got)
@@ -115,7 +114,7 @@ func TestAsyncErrorServiceCountsDroppedErrors(t *testing.T) {
 func TestCreateAsyncErrorServiceRejectsInvalidQueueCapacity(t *testing.T) {
 	t.Log("Проверяется, что обработчик не создаётся с нулевой или отрицательной ёмкостью очереди")
 
-	logger := &blockingHTTPErrorLogger{started: make(chan loggedHTTPError), release: make(chan struct{})}
+	logger := &blockingHTTPErrorLogger{started: make(chan services.HTTPErrorEvent), release: make(chan struct{})}
 	for _, queueCapacity := range []int{0, -1} {
 		if _, err := services.CreateAsyncErrorService(logger, queueCapacity, nil); err == nil {
 			t.Errorf("ёмкость очереди %d принята без ошибки", queueCapacity)

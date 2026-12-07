@@ -1,6 +1,10 @@
 package utils
 
-import "log"
+import (
+	"log"
+
+	"highload-rest-service/services"
+)
 
 // UserActionLogger записывает действия пользователей в стандартный журнал приложения.
 type UserActionLogger struct {
@@ -22,9 +26,10 @@ func NewHTTPErrorLogger() *HTTPErrorLogger {
 	return &HTTPErrorLogger{logger: log.Default()}
 }
 
-// LogHTTPError записывает метод, путь и статус обработанной ошибки HTTP.
-func (logger *HTTPErrorLogger) LogHTTPError(method string, path string, statusCode int) {
-	logger.logger.Printf("Асинхронная обработка HTTP-ошибки: метод=%s путь=%q статус=%d", method, path, statusCode)
+// LogHTTPError записывает безопасные поля ошибочного HTTP-ответа.
+func (logger *HTTPErrorLogger) LogHTTPError(event services.HTTPErrorEvent) {
+	logger.logger.Printf("Асинхронная обработка HTTP-ошибки: метод=%s путь=%q статус=%d request_id=%s операция=%s причина=%s sqlite_code=%d",
+		event.Method, event.Path, event.StatusCode, event.RequestID, event.Operation, event.Reason, event.SQLiteCode)
 }
 
 // LogUserAction записывает тип действия и идентификатор пользователя.

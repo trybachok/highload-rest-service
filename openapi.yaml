@@ -7,8 +7,9 @@ info:
     получения пользователя по идентификатору, создания, обновления и удаления.
     Параметры запроса поддерживаются только для GET /api/users.
     Неизвестные, повторяющиеся или недопустимые параметры приводят к ответу 400.
-    После проверки токена неизвестный путь возвращает 404, 
-    неподдерживаемый метод существующего пути 405.
+    Сервер возвращает идентификатор запроса в заголовке X-Request-ID.
+    После проверки токена и при доступном лимите неизвестный путь возвращает 404,
+    неподдерживаемый метод существующего пути возвращает 405 с заголовком Allow.
 servers:
   - url: http://localhost:{port}
     description: Адрес локально запущенного сервиса
@@ -356,12 +357,23 @@ components:
             $ref: '#/components/schemas/Error'
     InternalServerError:
       description: Внутренняя ошибка при обработке запроса
+      headers:
+        X-Request-ID:
+          description: Идентификатор для поиска причины ошибки в журнале.
+          schema:
+            type: string
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     MethodNotAllowed:
       description: Метод запроса не поддерживается для указанного пути
+      headers:
+        Allow:
+          description: Список HTTP-методов, зарегистрированных для этого пути.
+          schema:
+            type: string
+            example: 'GET, POST'
       content:
         application/json:
           schema:
