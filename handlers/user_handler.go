@@ -3,6 +3,7 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -266,76 +267,58 @@ func decodeUserInput(w http.ResponseWriter, r *http.Request) (models.User, bool)
 		return models.User{}, false
 	}
 
-	user := models.User{Name: input.Name, Email: input.Email}
-	if err := user.Validate(); err != nil {
-		writeAPIError(w, http.StatusBadRequest, err.Error())
-		return models.User{}, false
-	}
-	return user, true
+	return models.User{Name: input.Name, Email: input.Email}, true
 }
 
 func decodeStrictUserInput(body []byte) (userInput, error) {
 	if !utf8.Valid(body) {
 		return userInput{}, errors.New("тело запроса содержит некорректную кодировку UTF-8")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	openingToken, err := decoder.Token()
-	if err != nil || openingToken != json.Delim('{') {
+	decoder := jsontext.NewDecoder(bytes.NewReader(body))
+	openingToken, err := decoder.ReadToken()
+	if err != nil || openingToken.Kind() != '{' {
 		return userInput{}, errors.New("тело запроса должно быть JSON-объектом")
 	}
 
-	fields := make(map[string]json.RawMessage, 2)
-	for decoder.More() {
-		fieldToken, err := decoder.Token()
+	fields := make(map[string]string, 2)
+	for decoder.PeekKind() != '}' {
+		fieldToken, err := decoder.ReadToken()
+		if errors.Is(err, jsontext.ErrDuplicateName) {
+			return userInput{}, errors.New("повторяющиеся поля в JSON-запросе запрещены")
+		}
 		if err != nil {
 			return userInput{}, errors.New("некорректное тело JSON-запроса")
 		}
-		fieldName, ok := fieldToken.(string)
-		if !ok {
-			return userInput{}, errors.New("имена полей JSON должны быть строками")
-		}
+		fieldName := fieldToken.String()
 		if fieldName != "name" && fieldName != "email" {
 			return userInput{}, errors.New("допустимы только поля name и email")
 		}
-		if _, exists := fields[fieldName]; exists {
-			return userInput{}, errors.New("повторяющиеся поля в JSON-запросе запрещены")
+		fieldValue, err := decoder.ReadToken()
+		if err != nil {
+			return userInput{}, fmt.Errorf("поле %s содержит некорректное значение JSON", fieldName)
 		}
-		var fieldValue json.RawMessage
-		if err := decoder.Decode(&fieldValue); err != nil {
-			return userInput{}, errors.New("Некорректное значение поля JSON.")
+		if fieldValue.Kind() != '"' {
+			return userInput{}, fmt.Errorf("поле %s должно быть строкой", fieldName)
 		}
-		fields[fieldName] = fieldValue
+		fields[fieldName] = fieldValue.String()
 	}
-	if _, err := decoder.Token(); err != nil {
+	if _, err := decoder.ReadToken(); err != nil {
 		return userInput{}, errors.New("Некорректное тело JSON-запроса.")
 	}
 
-	if _, exists := fields["name"]; !exists {
+	name, hasName := fields["name"]
+	if !hasName {
 		return userInput{}, errors.New("Обязательное поле name отсутствует.")
 	}
-	if _, exists := fields["email"]; !exists {
+	email, hasEmail := fields["email"]
+	if !hasEmail {
 		return userInput{}, errors.New("Обязательное поле email отсутствует.")
 	}
 
-	var input userInput
-	if err := json.Unmarshal(fields["name"], &input.Name); err != nil {
-		return userInput{}, errors.New("поле name должно быть строкой")
-	}
-	if err := json.Unmarshal(fields["email"], &input.Email); err != nil {
-		return userInput{}, errors.New("поле email должно быть строкой")
-	}
-	if strings.TrimSpace(input.Name) == "" {
-		return userInput{}, models.ErrInvalidUser
-	}
-	if strings.TrimSpace(input.Email) == "" {
-		return userInput{}, models.ErrInvalidUser
-	}
-
-	var trailingValue json.RawMessage
-	if err := decoder.Decode(&trailingValue); err != io.EOF {
+	if _, err := decoder.ReadToken(); err != io.EOF {
 		return userInput{}, errors.New("после JSON-объекта не должно быть дополнительных данных")
 	}
-	return input, nil
+	return userInput{Name: name, Email: email}, nil
 }
 
 func handleServiceError(w http.ResponseWriter, r *http.Request, operation string, err error) {

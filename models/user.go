@@ -19,7 +19,7 @@ var ErrInvalidUser = errors.New("имя должно содержать от 2 �
 var ErrInvalidEmail = errors.New("адрес электронной почты должен содержать от 5 до 100 символов и иметь корректный формат")
 var ErrUserNotFound = errors.New("пользователь не найден")
 
-var userEmailPattern = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+var userEmailPattern = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$`)
 
 // User содержит данные пользователя, передаваемые через REST API
 type User struct {

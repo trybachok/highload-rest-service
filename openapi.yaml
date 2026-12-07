@@ -281,7 +281,7 @@ components:
     UserInput:
       type: object
       additionalProperties: false
-      description: Данные, необходимые для создания или полного обновления пользователя
+      description: Данные для создания или полного обновления пользователя. Оба поля должны быть строками с корректным Unicode.
       required:
         - name
         - email
@@ -298,7 +298,7 @@ components:
           format: email
           minLength: 5
           maxLength: 100
-          pattern: '^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+          pattern: '^[a-zA-Z0-9._%+-]+@([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$'
           description: Обязательный корректный адрес электронной почты
           example: anna.ivanova@example.com
     Error:

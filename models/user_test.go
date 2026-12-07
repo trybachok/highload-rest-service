@@ -50,6 +50,12 @@ func TestUserValidateEnforcesEmailLength(t *testing.T) {
 		{name: "однобуквенный домен верхнего уровня", email: "a@b.c", wantError: true},
 		{name: "длиннее максимальной длины", email: strings.Repeat("a", 89) + "@example.com", wantError: true},
 		{name: "недопустимый формат", email: "не адрес", wantError: true},
+		{name: "дефис внутри поддомена", email: "a@my-domain.example.com"},
+		{name: "дефис в начале домена", email: "a@-example.com", wantError: true},
+		{name: "дефис в конце вложенного домена", email: "a@sub.example-.com", wantError: true},
+		{name: "пустая часть домена", email: "a@sub..example.com", wantError: true},
+		{name: "максимальная длина части домена", email: "a@" + strings.Repeat("b", 63) + ".com"},
+		{name: "слишком длинная часть домена", email: "a@" + strings.Repeat("b", 64) + ".com", wantError: true},
 	}
 
 	for _, testCase := range testCases {

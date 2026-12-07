@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -243,24 +244,24 @@ func TestUserRoutesReturnDocumentedRoutingErrors(t *testing.T) {
 	}
 }
 
-// TestCreateUserRejectsInvalidRequest проверяет строгую проверку JSON, Content-Type и полей пользователя.
+// TestCreateUserRejectsInvalidRequest проверяет формат HTTP-запроса до вызова сервиса.
 func TestCreateUserRejectsInvalidRequest(t *testing.T) {
 	testCases := []struct {
 		name           string
 		contentType    string
 		body           string
 		wantHTTPStatus int
+		wantMessage    string
 	}{
 		{name: "неизвестное поле", contentType: "application/json", body: `{"name":"Анна","email":"anna@example.com","id":42}`, wantHTTPStatus: http.StatusBadRequest},
 		{name: "повторяющееся поле", contentType: "application/json", body: `{"name":"Анна","name":"Елена","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest},
+		{name: "повтор поля с экранированной буквой", contentType: "application/json", body: `{"name":"Анна","\u006eame":"Елена","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest, wantMessage: "повторяющиеся поля в JSON-запросе запрещены"},
 		{name: "отсутствующее поле", contentType: "application/json", body: `{"name":"Анна"}`, wantHTTPStatus: http.StatusBadRequest},
 		{name: "неверный тип поля", contentType: "application/json", body: `{"name":42,"email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest},
-		{name: "пустое имя", contentType: "application/json", body: `{"name":"  ","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest},
-		{name: "имя короче двух символов", contentType: "application/json", body: `{"name":"А","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest},
-		{name: "имя длиннее ста символов", contentType: "application/json", body: `{"name":"` + strings.Repeat("а", 101) + `","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest},
-		{name: "неверный адрес электронной почты", contentType: "application/json", body: `{"name":"Анна","email":"не адрес"}`, wantHTTPStatus: http.StatusBadRequest},
-		{name: "email короче минимальной длины формата", contentType: "application/json", body: `{"name":"Анна","email":"a@b.c"}`, wantHTTPStatus: http.StatusBadRequest},
-		{name: "email длиннее ста символов", contentType: "application/json", body: `{"name":"Анна","email":"` + strings.Repeat("a", 89) + `@example.com"}`, wantHTTPStatus: http.StatusBadRequest},
+		{name: "null вместо email", contentType: "application/json", body: `{"name":"Анна","email":null}`, wantHTTPStatus: http.StatusBadRequest, wantMessage: "поле email должно быть строкой"},
+		{name: "null вместо имени", contentType: "application/json", body: `{"name":null,"email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest, wantMessage: "поле name должно быть строкой"},
+		{name: "одиночная старшая половина Unicode", contentType: "application/json", body: `{"name":"Анна\uD800","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest, wantMessage: "поле name содержит некорректное значение JSON"},
+		{name: "одиночная младшая половина Unicode", contentType: "application/json", body: `{"name":"Анна\uDC00","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest, wantMessage: "поле name содержит некорректное значение JSON"},
 		{name: "ID в теле запроса", contentType: "application/json", body: `{"id":42,"name":"Анна","email":"anna@example.com"}`, wantHTTPStatus: http.StatusBadRequest},
 		{name: "несколько JSON-значений", contentType: "application/json", body: `{"name":"Анна","email":"anna@example.com"}{}`, wantHTTPStatus: http.StatusBadRequest},
 		{name: "тело не объект", contentType: "application/json", body: `null`, wantHTTPStatus: http.StatusBadRequest},
@@ -293,10 +294,87 @@ func TestCreateUserRejectsInvalidRequest(t *testing.T) {
 			if responseBody["message"] == "" {
 				t.Error("в JSON-ответе отсутствует описание ошибки")
 			}
+			if testCase.wantMessage != "" && responseBody["message"] != testCase.wantMessage {
+				t.Errorf("сообщение = %q, ожидалось %q", responseBody["message"], testCase.wantMessage)
+			}
 			if !t.Failed() {
 				t.Logf("Запрос отклонён с HTTP %d; сервис создания не вызван", response.Code)
 			}
 		})
+	}
+}
+
+func TestUserWritesValidateFieldsBeforeStorage(t *testing.T) {
+	ctx := t.Context()
+	repository, err := repositories.OpenSQLiteUserRepository(ctx, repositories.SQLiteConfig{
+		Path: filepath.Join(t.TempDir(), "users.sqlite"), JournalMode: "WAL", MaxOpenConnections: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+
+	existing, err := repository.CreateUser(ctx, models.User{Name: "Анна", Email: "anna@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := services.CreateAuditService(utils.NewUserActionLogger(), 4, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = audit.Shutdown(ctx) }()
+	router := mux.NewRouter()
+	CreateUserHandler(services.CreateUserService(repository, audit)).RegisterRoutes(router)
+	userPath := "/api/users/" + strconv.Itoa(existing.ID)
+	send := func(method, path, body string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(method, path, strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		return response
+	}
+
+	for _, invalid := range []struct {
+		body, message string
+	}{
+		{`{"name":"  ","email":"anna@example.com"}`, models.ErrInvalidUser.Error()},
+		{`{"name":"А","email":"anna@example.com"}`, models.ErrInvalidUser.Error()},
+		{`{"name":"` + strings.Repeat("а", 101) + `","email":"anna@example.com"}`, models.ErrInvalidUser.Error()},
+		{`{"name":"Анна","email":""}`, models.ErrInvalidEmail.Error()},
+		{`{"name":"Анна","email":"не адрес"}`, models.ErrInvalidEmail.Error()},
+		{`{"name":"Анна","email":"a@b.c"}`, models.ErrInvalidEmail.Error()},
+		{`{"name":"Анна","email":"` + strings.Repeat("a", 89) + `@example.com"}`, models.ErrInvalidEmail.Error()},
+		{`{"name":"Анна","email":"anna@-example.com"}`, models.ErrInvalidEmail.Error()},
+		{`{"name":"Анна","email":"anna@example-.com"}`, models.ErrInvalidEmail.Error()},
+		{`{"name":"Анна","email":null}`, "поле email должно быть строкой"},
+		{`{"name":"Анна\uD800","email":"anna@example.com"}`, "поле name содержит некорректное значение JSON"},
+	} {
+		for _, method := range []string{http.MethodPost, http.MethodPut} {
+			path := "/api/users"
+			if method == http.MethodPut {
+				path = userPath
+			}
+			response := send(method, path, invalid.body)
+			var body apiError
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil ||
+				response.Code != http.StatusBadRequest || body.Message != invalid.message {
+				t.Errorf("%s %s: ожидались 400 и %q, получены %d и %s",
+					method, invalid.body, invalid.message, response.Code, response.Body)
+			}
+		}
+	}
+	users, err := repository.ListUsers(ctx, 0, 10)
+	if err != nil || len(users) != 1 || users[0] != existing {
+		t.Fatalf("некорректные запросы изменили данные: %+v, ошибка: %v", users, err)
+	}
+
+	response := send(http.MethodPut, userPath, `{"name":"Анна \uD83D\uDE00 \uFFFD \\uD800","email":"anna@my-domain.example.com"}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("корректный Unicode и домен должны приниматься: %d %s", response.Code, response.Body)
+	}
+	saved, err := repository.GetUserByID(ctx, existing.ID)
+	if err != nil || saved.Name != `Анна 😀 � \uD800` || saved.Email != "anna@my-domain.example.com" {
+		t.Fatalf("ожидались исходные символы имени и email, получены %+v, ошибка: %v", saved, err)
 	}
 }
 
