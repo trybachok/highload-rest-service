@@ -92,6 +92,12 @@ func (repository *SQLiteUserRepository) createUsersTable(ctx context.Context) er
 	return nil
 }
 
+// CheckReady проверяет, что SQLite может прочитать таблицу пользователей.
+func (repository *SQLiteUserRepository) CheckReady(ctx context.Context) error {
+	var hasUsers bool
+	return repository.database.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM users)").Scan(&hasUsers)
+}
+
 // ListUsers возвращает до limit пользователей с идентификатором больше afterID по возрастанию.
 func (repository *SQLiteUserRepository) ListUsers(ctx context.Context, afterID, limit int) ([]models.User, error) {
 	if limit <= 0 {

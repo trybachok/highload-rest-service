@@ -42,18 +42,22 @@ func CreateUserHandler(users services.UserService) UserHandler {
 	return UserHandler{users: users}
 }
 
-func (handler UserHandler) RegisterRoutes(router *mux.Router) {
-	router.HandleFunc("/api/users", handler.listUsers).Methods(http.MethodGet)
-	router.HandleFunc("/api/users", handler.createUser).Methods(http.MethodPost)
-	router.HandleFunc("/api/users/{id}", handler.getUserByID).Methods(http.MethodGet)
-	router.HandleFunc("/api/users/{id}", handler.updateUser).Methods(http.MethodPut)
-	router.HandleFunc("/api/users/{id}", handler.deleteUser).Methods(http.MethodDelete)
+// RegisterRoutes подключает и возвращает маршруты API пользователей.
+func (handler UserHandler) RegisterRoutes(router *mux.Router) []*mux.Route {
+	userRoutes := []*mux.Route{
+		router.HandleFunc("/api/users", handler.listUsers).Methods(http.MethodGet),
+		router.HandleFunc("/api/users", handler.createUser).Methods(http.MethodPost),
+		router.HandleFunc("/api/users/{id}", handler.getUserByID).Methods(http.MethodGet),
+		router.HandleFunc("/api/users/{id}", handler.updateUser).Methods(http.MethodPut),
+		router.HandleFunc("/api/users/{id}", handler.deleteUser).Methods(http.MethodDelete),
+	}
 	router.MethodNotAllowedHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeAPIError(w, http.StatusMethodNotAllowed, "Метод запроса для этого пути не поддерживается.")
 	})
 	router.NotFoundHandler = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		writeAPIError(w, http.StatusNotFound, "Запрошенный путь не найден.")
 	})
+	return userRoutes
 }
 
 func (handler UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {

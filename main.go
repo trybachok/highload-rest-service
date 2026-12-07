@@ -28,7 +28,14 @@ import (
 const (
 	backgroundQueueCapacity = 1024
 	shutdownTimeout         = 35 * time.Second
+	readinessTimeout        = time.Second
 )
+
+type userStorage interface {
+	repositories.UserRepository
+	CheckReady(context.Context) error
+	Close() error
+}
 
 type applicationConfig struct {
 	host             string
@@ -68,12 +75,12 @@ func run(stopContext context.Context) (runError error) {
 		return err
 	}
 
-	userRepository, closeRepository, err := openUserRepository(stopContext, config)
+	userRepository, err := openUserRepository(stopContext, config)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		if closeError := closeRepository(); closeError != nil {
+		if closeError := userRepository.Close(); closeError != nil {
 			runError = errors.Join(runError, fmt.Errorf("не удалось закрыть репозиторий пользователей: %w", closeError))
 		}
 	}()
@@ -91,18 +98,7 @@ func run(stopContext context.Context) (runError error) {
 		return fmt.Errorf("не удалось создать фоновый обработчик HTTP-ошибок: %w", err)
 	}
 	userService := services.CreateUserService(userRepository, auditService)
-	userHandler := handlers.CreateUserHandler(userService)
-
-	router := mux.NewRouter()
-	router.Use(utils.HTTPRequestLoggingMiddleware(asyncErrorService.HandleHTTPError))
-	metrics.RegisterRoutes(router)
-	router.Use(rateLimiter.Middleware)
-	userHandler.RegisterRoutes(router)
-	router.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok\n"))
-	}).Methods(http.MethodGet)
-
+	router := newApplicationRouter(userService, rateLimiter, userRepository.CheckReady, asyncErrorService.HandleHTTPError)
 	server := newHTTPServer(net.JoinHostPort(config.host, strconv.Itoa(config.port)), bearerAuth(router))
 	log.Printf("HTTP-сервер запущен на %s", server.Addr)
 	serverDone := make(chan error, 1)
@@ -123,6 +119,33 @@ func run(stopContext context.Context) (runError error) {
 	auditError := auditService.Shutdown(shutdownContext)
 	httpError := asyncErrorService.Shutdown(shutdownContext)
 	return errors.Join(serverError, shutdownError, auditError, httpError)
+}
+
+func newApplicationRouter(
+	userService services.UserService,
+	rateLimiter *utils.RateLimiter,
+	checkReady func(context.Context) error,
+	handleHTTPError func(string, string, int),
+) *mux.Router {
+	router := mux.NewRouter()
+	router.Use(utils.HTTPRequestLoggingMiddleware(handleHTTPError))
+	metrics.RegisterRoutes(router)
+	for _, route := range handlers.CreateUserHandler(userService).RegisterRoutes(router) {
+		route.Handler(rateLimiter.Middleware(route.GetHandler()))
+	}
+	router.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok\n"))
+	}).Methods(http.MethodGet)
+	router.HandleFunc("/ready", func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
+		defer cancel()
+		if err := checkReady(ctx); err != nil {
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok\n"))
+	}).Methods(http.MethodGet)
+	return router
 }
 
 func newHTTPServer(address string, handler http.Handler) *http.Server {
@@ -168,7 +191,7 @@ func loadApplicationConfig() (applicationConfig, error) {
 	}, nil
 }
 
-func openUserRepository(ctx context.Context, config applicationConfig) (repositories.UserRepository, func() error, error) {
+func openUserRepository(ctx context.Context, config applicationConfig) (userStorage, error) {
 	switch config.databaseDriver {
 	case "sqlite":
 		sqliteRepository, err := repositories.OpenSQLiteUserRepository(ctx, repositories.SQLiteConfig{
@@ -178,11 +201,11 @@ func openUserRepository(ctx context.Context, config applicationConfig) (reposito
 			MaxOpenConnections:      config.databaseMaxConns,
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		return sqliteRepository, sqliteRepository.Close, nil
+		return sqliteRepository, nil
 	default:
-		return nil, nil, fmt.Errorf("неподдерживаемый тип базы данных %q", config.databaseDriver)
+		return nil, fmt.Errorf("неподдерживаемый тип базы данных %q", config.databaseDriver)
 	}
 }
 

@@ -197,6 +197,7 @@ paths:
     get:
       operationId: getHealth
       summary: Проверить доступность HTTP-сервера
+      description: Отвечает при работающем HTTP-сервере независимо от состояния базы данных.
       responses:
         '200':
           description: HTTP-сервер отвечает
@@ -207,8 +208,28 @@ paths:
                 example: ok
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
+  /ready:
+    get:
+      operationId: getReadiness
+      summary: Проверить готовность сервиса
+      description: Проверяет доступ к таблице пользователей в SQLite с тайм-аутом в одну секунду.
+      responses:
+        '200':
+          description: Проверка SQLite выполнена успешно
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: ok
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '503':
+          description: Проверка SQLite завершилась ошибкой или истёк тайм-аут
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: service unavailable
   /metrics:
     get:
       operationId: getPrometheusMetrics
@@ -223,8 +244,6 @@ paths:
                 type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '429':
-          $ref: '#/components/responses/TooManyRequests'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
 components:
