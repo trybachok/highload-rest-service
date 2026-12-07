@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"time"
 
+	"highload-rest-service/utils"
+
 	"github.com/gorilla/mux"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -44,7 +46,7 @@ func init() {
 
 // RegisterRoutes подключает сбор метрик и HTTP-эндпоинт Prometheus.
 func RegisterRoutes(router *mux.Router) {
-	router.Use(prometheusMiddleware)
+	router.Use(RequestMiddleware)
 	router.Handle("/metrics", promhttp.Handler()).Methods(http.MethodGet)
 }
 
@@ -58,7 +60,8 @@ func RecordAuditEventDropped() {
 	auditEventsDroppedTotal.Inc()
 }
 
-func prometheusMiddleware(next http.Handler) http.Handler {
+// RequestMiddleware учитывает HTTP-запросы и их статусы, включая маршрутные ошибки.
+func RequestMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
 		endpoint := "unmatched"
 		if route := mux.CurrentRoute(request); route != nil {
@@ -67,7 +70,7 @@ func prometheusMiddleware(next http.Handler) http.Handler {
 			}
 		}
 		isMetricsEndpoint := endpoint == "/metrics"
-		method := request.Method
+		method := utils.HTTPMethodLabel(request.Method)
 		startedAt := time.Now()
 		if !isMetricsEndpoint {
 			httpRequestsTotal.WithLabelValues(method, endpoint).Inc()

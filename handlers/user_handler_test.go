@@ -207,9 +207,11 @@ func TestUserRoutesReturnDocumentedRoutingErrors(t *testing.T) {
 		method     string
 		path       string
 		wantStatus int
+		wantAllow  string
 	}{
 		{name: "неизвестный путь", method: http.MethodGet, path: "/api/unknown", wantStatus: http.StatusNotFound},
-		{name: "неподдерживаемый метод", method: http.MethodPatch, path: "/api/users", wantStatus: http.StatusMethodNotAllowed},
+		{name: "неподдерживаемый метод списка", method: http.MethodPatch, path: "/api/users", wantStatus: http.StatusMethodNotAllowed, wantAllow: "GET, POST"},
+		{name: "неподдерживаемый метод записи", method: http.MethodPatch, path: "/api/users/42", wantStatus: http.StatusMethodNotAllowed, wantAllow: "DELETE, GET, PUT"},
 	}
 
 	for _, testCase := range testCases {
@@ -220,6 +222,9 @@ func TestUserRoutesReturnDocumentedRoutingErrors(t *testing.T) {
 			router.ServeHTTP(response, request)
 			if response.Code != testCase.wantStatus {
 				t.Fatalf("HTTP-статус = %d, ожидался %d", response.Code, testCase.wantStatus)
+			}
+			if allow := response.Header().Get("Allow"); allow != testCase.wantAllow {
+				t.Errorf("Allow = %q, ожидался %q", allow, testCase.wantAllow)
 			}
 			if contentType := response.Header().Get("Content-Type"); contentType != "application/json" {
 				t.Errorf("Content-Type = %q, ожидался application/json", contentType)
