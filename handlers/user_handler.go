@@ -24,7 +24,6 @@ import (
 
 const (
 	maximumUserRequestBodyBytes = 1 << 20
-	defaultUserPageLimit        = 50
 )
 
 // UserHandler преобразует HTTP-запросы в вызовы операций сервиса пользователей.
@@ -108,7 +107,7 @@ func parseUserPage(rawQuery string) (afterID, limit int, err error) {
 	if err != nil {
 		return 0, 0, errors.New("Некорректная строка параметров запроса.")
 	}
-	limit = defaultUserPageLimit
+	limit = services.DefaultUserPageLimit
 	for name, values := range query {
 		if (name != "after_id" && name != "limit") || len(values) != 1 {
 			return 0, 0, errors.New("Допустимы только параметры after_id и limit без повторов.")

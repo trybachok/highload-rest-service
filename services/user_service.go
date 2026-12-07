@@ -9,6 +9,9 @@ import (
 	"highload-rest-service/repositories"
 )
 
+// DefaultUserPageLimit задаёт размер страницы списка без параметра limit.
+const DefaultUserPageLimit = 50
+
 const maxUserPageLimit = 100
 
 var (

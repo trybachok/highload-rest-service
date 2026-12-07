@@ -23,6 +23,7 @@ import (
 	"highload-rest-service/utils"
 
 	"github.com/gorilla/mux"
+	"github.com/redis/go-redis/v9"
 )
 
 const (
@@ -47,6 +48,7 @@ type applicationConfig struct {
 	databaseJournal  string
 	databaseMaxConns int
 	rateLimitRPS     int
+	redisURL         string
 }
 
 func main() {
@@ -85,6 +87,30 @@ func run(stopContext context.Context) (runError error) {
 		}
 	}()
 
+	var repository repositories.UserRepository = userRepository
+	if config.redisURL != "" {
+		options, err := redis.ParseURL(config.redisURL)
+		if err != nil {
+			return errors.New("REDIS_URL должен содержать корректный адрес Redis")
+		}
+		options.MaxRetries = -1
+		options.DialerRetries = 1
+		options.DialTimeout = 100 * time.Millisecond
+		options.ReadTimeout = 100 * time.Millisecond
+		options.WriteTimeout = 100 * time.Millisecond
+		options.PoolTimeout = 100 * time.Millisecond
+		options.ContextTimeoutEnabled = true
+		client := redis.NewClient(options)
+		defer func() {
+			if err := client.Close(); err != nil {
+				runError = errors.Join(runError, fmt.Errorf("не удалось закрыть соединения Redis: %w", err))
+			}
+		}()
+		cached := repositories.NewCachedUserRepository(userRepository, client, services.DefaultUserPageLimit+1)
+		defer cached.Stop()
+		repository = cached
+	}
+
 	rateLimiter, err := utils.CreateRateLimiter(config.rateLimitRPS)
 	if err != nil {
 		return fmt.Errorf("не удалось создать ограничитель запросов: %w", err)
@@ -97,7 +123,7 @@ func run(stopContext context.Context) (runError error) {
 	if err != nil {
 		return fmt.Errorf("не удалось создать фоновый обработчик HTTP-ошибок: %w", err)
 	}
-	userService := services.CreateUserService(userRepository, auditService)
+	userService := services.CreateUserService(repository, auditService)
 	router := newApplicationRouter(userService, rateLimiter, userRepository.CheckReady, asyncErrorService.HandleHTTPError)
 	server := newHTTPServer(net.JoinHostPort(config.host, strconv.Itoa(config.port)), utils.RequestIDMiddleware(bearerAuth(router)))
 	log.Printf("HTTP-сервер запущен на %s", server.Addr)
@@ -197,6 +223,7 @@ func loadApplicationConfig() (applicationConfig, error) {
 		databaseJournal:  strings.ToUpper(environmentValue("DB_JOURNAL_MODE", "WAL")),
 		databaseMaxConns: maxConnections,
 		rateLimitRPS:     rateLimitRPS,
+		redisURL:         environmentValue("REDIS_URL", ""),
 	}, nil
 }
 

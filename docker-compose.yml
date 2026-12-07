@@ -1,6 +1,8 @@
 services:
   app:
     stop_grace_period: 40s
+    depends_on:
+      - redis
     build:
       context: .
       dockerfile: Dockerfile
@@ -16,9 +18,13 @@ services:
       DB_PATH: ${DB_PATH:-/data/users.sqlite}
       DB_BUSY_TIMEOUT_MS: ${DB_BUSY_TIMEOUT_MS:-5000}
       DB_JOURNAL_MODE: ${DB_JOURNAL_MODE:-WAL}
+      REDIS_URL: ${REDIS_URL-redis://redis:6379}
       DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-8}
     volumes:
       - users-data:/data
+  redis:
+    image: redis:8.6-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
 
 volumes:
   users-data:
