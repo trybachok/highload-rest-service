@@ -25,6 +25,7 @@ import (
 type applicationConfig struct {
 	host             string
 	port             int
+	bearerToken      string
 	databaseDriver   string
 	databasePath     string
 	databaseBusyTime int
@@ -41,6 +42,10 @@ func main() {
 
 func run() (runError error) {
 	config, err := loadApplicationConfig()
+	if err != nil {
+		return err
+	}
+	bearerAuth, err := handlers.CreateBearerAuthMiddleware(config.bearerToken)
 	if err != nil {
 		return err
 	}
@@ -80,8 +85,9 @@ func run() (runError error) {
 	}).Methods(http.MethodGet)
 
 	server := &http.Server{
-		Addr:    net.JoinHostPort(config.host, strconv.Itoa(config.port)),
-		Handler: router,
+		Addr:                         net.JoinHostPort(config.host, strconv.Itoa(config.port)),
+		Handler:                      bearerAuth(router),
+		DisableGeneralOptionsHandler: true,
 	}
 	log.Printf("HTTP-сервер запущен на %s", server.Addr)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -111,6 +117,7 @@ func loadApplicationConfig() (applicationConfig, error) {
 	return applicationConfig{
 		host:             environmentValue("APP_HOST", "0.0.0.0"),
 		port:             port,
+		bearerToken:      os.Getenv("API_BEARER_TOKEN"),
 		databaseDriver:   strings.ToLower(environmentValue("DB_DRIVER", "sqlite")),
 		databasePath:     environmentValue("DB_PATH", "data/users.sqlite"),
 		databaseBusyTime: busyTimeout,

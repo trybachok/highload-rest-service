@@ -6,7 +6,7 @@ info:
     Контракт HTTP API микросервиса для получения списка пользователей,
     получения пользователя по идентификатору, создания, обновления и удаления.
     Параметры запроса не предусмотрены; их передача приводит к ответу 400.
-    Неизвестный путь возвращает 404, неподдерживаемый метод существующего пути 405.
+    После проверки токена неизвестный путь возвращает 404, неподдерживаемый метод существующего пути 405.
 servers:
   - url: http://localhost:{port}
     description: Адрес локально запущенного сервиса
@@ -14,6 +14,8 @@ servers:
       port:
         default: '8080'
         description: Порт HTTP-сервера, заданный переменной APP_PORT.
+security:
+  - bearerAuth: []
 paths:
   /api/users:
     get:
@@ -29,6 +31,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
         '429':
@@ -61,6 +65,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
         '413':
@@ -96,6 +102,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -124,6 +132,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -145,6 +155,8 @@ paths:
       responses:
         '204':
           description: Пользователь удален; тело ответа отсутствует
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -155,6 +167,22 @@ paths:
           $ref: '#/components/responses/InternalServerError'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
+  /health:
+    get:
+      operationId: getHealth
+      summary: Проверить доступность HTTP-сервера
+      responses:
+        '200':
+          description: HTTP-сервер отвечает
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: ok
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /metrics:
     get:
       operationId: getPrometheusMetrics
@@ -167,11 +195,17 @@ paths:
             text/plain:
               schema:
                 type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '429':
           $ref: '#/components/responses/TooManyRequests'
         '405':
           $ref: '#/components/responses/MethodNotAllowed'
 components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
   schemas:
     User:
       type: object
@@ -233,6 +267,17 @@ components:
           description: Сообщение о причине отклонения запроса или внутренней ошибке
           example: Пользователь не найден
   responses:
+    Unauthorized:
+      description: Заголовок Authorization отсутствует или содержит недействительный Bearer-токен
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            example: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     TooManyRequests:
       description: Превышен настроенный предел запросов в секунду; запрос не ожидает освобождения лимита
       content:

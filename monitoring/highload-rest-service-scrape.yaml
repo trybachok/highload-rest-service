@@ -8,6 +8,11 @@ metadata:
 spec:
   scrapeInterval: 15s
   metricsPath: /metrics
+  authorization:
+    type: Bearer
+    credentials:
+      name: highload-rest-service-auth
+      key: token
   staticConfigs:
     - targets:
         - host.docker.internal:8080

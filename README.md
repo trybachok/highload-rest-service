@@ -2,26 +2,40 @@
 
 ## Настройки запуска
 
-Перед сборкой образа создайте `.env` из примера:
+Выполняйте команды в корне проекта. Если токен уже сохранён в `.env`, начните с шага 5.
 
-```bash
-cp .env.example .env
-```
+1. Создать `.env` из примера и ограничить доступ к файлу своей УЗ.
 
-При необходимости отредактируйте `.env`, затем соберите образ и запустите приложение:
+   ```bash
+   cp -n .env.example .env && chmod 600 .env
+   ```
 
-```bash
-docker compose build
-docker compose up -d
-```
+2. Сгенерировать токен, экпортировать его в сессию терминала и проверить.
 
-Compose читает `.env` перед сборкой и запуском, а затем передаёт значения контейнеру. Параметры также задают порт публикации сервиса, поэтому сначала подготовьте `.env`, потом запускайте команды Compose.
+   ```bash
+   export API_BEARER_TOKEN="$(openssl rand -hex 32)" && echo "${API_BEARER_TOKEN=}"
+   ```
+
+3. Сохранить токен в `.env`.
+
+   ```bash
+   printf '\nAPI_BEARER_TOKEN=%s\n' "${token:?Сначала сгенерируйте токен}" >> .env
+   ```
+
+4. Собрать образ и запустить приложение.
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+Compose передаёт токен из окружения или `.env` в контейнер. Для запуска через `go run .` используется экспортированная переменная.
 
 | Переменная | Значение по умолчанию | Назначение |
 |---|---|---|
 | `TZ` | `Europe/Moscow` | Часовой пояс временных меток в журналах приложения. |
 | `APP_HOST` | `0.0.0.0` | Адрес, на котором HTTP-сервер принимает соединения внутри контейнера. Для Docker оставьте `0.0.0.0`. |
 | `APP_PORT` | `8080` | Порт HTTP-сервера и опубликованный порт на компьютере. |
+| `API_BEARER_TOKEN` | — | Обязательный общий токен для всех запросов. |
 | `RATE_LIMIT_REQUESTS_PER_SECOND` | `1000` | Скорость пополнения лимита в запросах за секунду; начальный запас равен лимиту. Запрос сверх доступного запаса сразу получает HTTP 429, не ожидая. |
 | `DB_DRIVER` | `sqlite` | Выбор реализации репозитория. Сейчас поддерживается SQLite. |
 | `DB_PATH` | `/data/users.sqlite` | Путь к файлу SQLite внутри контейнера. Каталог `/data` подключён к постоянному тому `users-data`. |
@@ -48,7 +62,7 @@ HTTP-сервис для управления пользователями. Он
 
 ### Архитектура и движение запроса
 
-`handlers` проверяет HTTP-запрос и формирует ответ; `services` выполняет операции пользователей. `models` описывает пользователя и правила проверки. `repositories` содержат реализацию интерфейса для работы с базой данных SQLite. `metrics` выдаёт показатели, `utils` содержит ограничитель и журналирование. Отдельный сервис передаёт аудит и HTTP-ошибки для фоновой обработки.
+`handlers` проверяет Bearer-токен перед маршрутизацией, валидирует HTTP-запрос и формирует ответ. `services` выполняет операции пользователей. `models` описывает пользователя и правила проверки. `repositories` содержат реализацию интерфейса для работы с базой данных SQLite. `metrics` выдаёт показатели, `utils` содержит ограничитель и журналирование. Отдельный сервис передаёт аудит и HTTP-ошибки для фоновой обработки.
 
 Например, при создании обработчик проверяет JSON, сервис вызывает репозиторий, после сохранения событие аудита уходит в фоновую goroutine. Ответ содержит HTTP 201 и созданного пользователя. Другие операции идут через те же слои.
 
@@ -74,9 +88,25 @@ API позволяет получить список и пользователя
 
 Для `POST` и `PUT` передавайте JSON с обязательными строковыми полями `name` и `email`. Неизвестные и повторяющиеся поля, лишние JSON-значения, неверный формат email и ID, не являющийся положительным целым числом, отклоняются с описанием ошибки в JSON.
 
+Передавайте `Authorization: Bearer <токен>` в каждом запросе, включая `/health` и `/metrics`. Если токен отсутствует или неверен, сервис возвращает `401 Unauthorized`.
+
 ## Метрики Prometheus
 
 Все метрики доступны через `GET /metrics`; сам этот эндпоинт в счётчики запросов и задержек не включается.
+
+Если сбор метрик настроен через Prometheus Operator, выполните два шага.
+
+1. Создайте в пространстве имён `monitoring` секрет с тем же токеном.
+
+   ```bash
+   printf '%s' "${API_BEARER_TOKEN:?Загрузите токен из .env}" | kubectl -n monitoring create secret generic highload-rest-service-auth --from-file=token=/dev/stdin
+   ```
+
+2. Примените конфигурацию сбора метрик.
+
+   ```bash
+   kubectl apply -f monitoring/highload-rest-service-scrape.yaml
+   ```
 
 - `http_requests_total` число HTTP-запросов;
 - `http_request_duration_seconds` длительность запросов;
@@ -122,25 +152,25 @@ histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[
 Проверка доступности:
 
 ```bash
-curl http://localhost:8080/health
+curl -H "Authorization: Bearer $API_BEARER_TOKEN" http://localhost:8080/health
 ```
 
 Метрики:
 
 ```bash
-curl http://localhost:8080/metrics
+curl -H "Authorization: Bearer $API_BEARER_TOKEN" http://localhost:8080/metrics
 ```
 
 Список пользователей:
 
 ```bash
-curl http://localhost:8080/api/users
+curl -H "Authorization: Bearer $API_BEARER_TOKEN" http://localhost:8080/api/users
 ```
 
 Получение пользователя по ID:
 
 ```bash
-curl http://localhost:8080/api/users/1
+curl -H "Authorization: Bearer $API_BEARER_TOKEN" http://localhost:8080/api/users/1
 ```
 
 ## Примеры команд для создания, обновления и удаления пользователя
@@ -148,9 +178,7 @@ curl http://localhost:8080/api/users/1
 Создать пользователя:
 
 ```bash
-curl -i -X POST http://localhost:8080/api/users \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"Анна Смирнова","email":"anna@example.com"}'
+curl -i -X POST http://localhost:8080/api/users -H "Authorization: Bearer $API_BEARER_TOKEN" -H 'Content-Type: application/json' -d '{"name":"Анна Смирнова","email":"anna@example.com"}'
 ```
 
 В ответе `201 Created` будет созданный пользователь и его `id`. Подставьте этот ID вместо `1` в командах ниже.
@@ -158,15 +186,13 @@ curl -i -X POST http://localhost:8080/api/users \
 Обновить пользователя:
 
 ```bash
-curl -i -X PUT http://localhost:8080/api/users/1 \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"Анна Петрова","email":"anna.petrova@example.com"}'
+curl -i -X PUT http://localhost:8080/api/users/1 -H "Authorization: Bearer $API_BEARER_TOKEN" -H 'Content-Type: application/json' -d '{"name":"Анна Петрова","email":"anna.petrova@example.com"}'
 ```
 
 Удалить пользователя:
 
 ```bash
-curl -i -X DELETE http://localhost:8080/api/users/1
+curl -i -X DELETE -H "Authorization: Bearer $API_BEARER_TOKEN" http://localhost:8080/api/users/1
 ```
 
 Успешное удаление возвращает `204 No Content`.
