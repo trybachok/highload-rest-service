@@ -92,10 +92,13 @@ func (repository *SQLiteUserRepository) createUsersTable(ctx context.Context) er
 	return nil
 }
 
-// ListUsers возвращает пользователей в порядке возрастания идентификатора
-func (repository *SQLiteUserRepository) ListUsers(ctx context.Context) ([]models.User, error) {
+// ListUsers возвращает до limit пользователей с идентификатором больше afterID по возрастанию.
+func (repository *SQLiteUserRepository) ListUsers(ctx context.Context, afterID, limit int) ([]models.User, error) {
+	if limit <= 0 {
+		return nil, errors.New("предел числа строк должен быть положительным")
+	}
 	rows, err := repository.database.QueryContext(ctx,
-		"SELECT id, name, email FROM users ORDER BY id")
+		"SELECT id, name, email FROM users WHERE id > ? ORDER BY id LIMIT ?", afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("не удалось получить список пользователей: %w", err)
 	}

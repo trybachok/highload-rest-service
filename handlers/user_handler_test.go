@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"highload-rest-service/models"
+	"highload-rest-service/repositories"
+	"highload-rest-service/services"
+	"highload-rest-service/utils"
 
 	"github.com/gorilla/mux"
 )
@@ -23,9 +27,9 @@ type userServiceStub struct {
 	getUserCallCount int
 }
 
-func (service *userServiceStub) ListUsers(context.Context) ([]models.User, error) {
+func (service *userServiceStub) ListUsers(context.Context, int, int) ([]models.User, int, error) {
 	service.listCallCount++
-	return service.users, nil
+	return service.users, 0, nil
 }
 
 func (service *userServiceStub) GetUserByID(_ context.Context, userID int) (models.User, error) {
@@ -35,24 +39,96 @@ func (service *userServiceStub) GetUserByID(_ context.Context, userID int) (mode
 	return user, nil
 }
 
-// TestUserListRejectsUndocumentedQueryParameters проверяет отклонение параметров, отсутствующих в контракте.
-func TestUserListRejectsUndocumentedQueryParameters(t *testing.T) {
-	t.Log("Проверяется отклонение параметра запроса, которого нет в контракте")
+func TestUserListRejectsInvalidQueryParameters(t *testing.T) {
 	userService := &userServiceStub{}
 	router := mux.NewRouter()
 	CreateUserHandler(userService).RegisterRoutes(router)
-	request := httptest.NewRequest(http.MethodGet, "/api/users?limit=10", nil)
-	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
 
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("HTTP-статус = %d, ожидался %d", response.Code, http.StatusBadRequest)
+	for _, query := range []string{
+		"unknown=10", "limit=2&limit=3", "after_id=2&after_id=3",
+		"limit=", "limit=-1", "limit=1.5", "limit=%zz", "after_id=-1", "after_id=9223372036854775808",
+	} {
+		t.Run(query, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, "/api/users?"+query, nil)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("HTTP-статус = %d, ожидался %d", response.Code, http.StatusBadRequest)
+			}
+		})
 	}
 	if userService.listCallCount != 0 {
-		t.Errorf("сервис вызван %d раз для запроса с неизвестным параметром", userService.listCallCount)
+		t.Errorf("сервис вызван %d раз для запросов с некорректными параметрами", userService.listCallCount)
 	}
-	if !t.Failed() {
-		t.Logf("Получен HTTP %d; сервис списка не вызван", response.Code)
+}
+
+func TestUserListPaginationWithSQLite(t *testing.T) {
+	repository, err := repositories.OpenSQLiteUserRepository(t.Context(), repositories.SQLiteConfig{
+		Path: filepath.Join(t.TempDir(), "users.sqlite"), JournalMode: "WAL", MaxOpenConnections: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+	for range 105 {
+		if _, err := repository.CreateUser(t.Context(), models.User{Name: "Анна", Email: "anna@example.com"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := mux.NewRouter()
+	audit, err := services.CreateAuditService(utils.NewUserActionLogger(), 16, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := audit.Shutdown(t.Context()); err != nil {
+			t.Error(err)
+		}
+	}()
+	CreateUserHandler(services.CreateUserService(repository, audit)).RegisterRoutes(router)
+
+	for _, testCase := range []struct {
+		path        string
+		wantStatus  int
+		wantCount   int
+		wantFirstID int
+		wantLink    string
+	}{
+		{"/api/users", 200, 50, 1, `</api/users?after_id=50&limit=50>; rel="next"`},
+		{"/api/users?after_id=50&limit=50", 200, 50, 51, `</api/users?after_id=100&limit=50>; rel="next"`},
+		{"/api/users?limit=100", 200, 100, 1, `</api/users?after_id=100&limit=100>; rel="next"`},
+		{"/api/users?after_id=100&limit=50", 200, 5, 101, ""},
+		{"/api/users?after_id=100&limit=5", 200, 5, 101, ""},
+		{"/api/users?after_id=105", 200, 0, 0, ""},
+		{"/api/users?limit=0", 400, 0, 0, ""},
+		{"/api/users?limit=101", 400, 0, 0, ""},
+	} {
+		t.Run(testCase.path, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, testCase.path, nil)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != testCase.wantStatus {
+				t.Fatalf("HTTP-статус = %d, ожидался %d", response.Code, testCase.wantStatus)
+			}
+			if gotLink := response.Header().Get("Link"); gotLink != testCase.wantLink {
+				t.Errorf("Link = %q, ожидался %q", gotLink, testCase.wantLink)
+			}
+			if response.Code != http.StatusOK {
+				return
+			}
+			var users []models.User
+			if err := json.Unmarshal(response.Body.Bytes(), &users); err != nil || users == nil {
+				t.Fatalf("ожидался JSON-массив, получено %s", response.Body.String())
+			}
+			if len(users) != testCase.wantCount {
+				t.Fatalf("размер страницы = %d, ожидался %d", len(users), testCase.wantCount)
+			}
+			for index, user := range users {
+				if user.ID != testCase.wantFirstID+index {
+					t.Errorf("ID пользователя на позиции %d = %d", index, user.ID)
+				}
+			}
+		})
 	}
 }
 

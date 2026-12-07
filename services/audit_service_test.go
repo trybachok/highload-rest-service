@@ -1,6 +1,10 @@
 package services_test
 
 import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,74 +17,92 @@ type auditEvent struct {
 }
 
 type blockingAuditLogger struct {
-	events    chan auditEvent
-	release   chan struct{}
-	completed chan struct{}
+	events  chan auditEvent
+	release chan struct{}
 }
 
 func (logger *blockingAuditLogger) LogUserAction(action string, userID int) {
 	logger.events <- auditEvent{action: action, userID: userID}
 	<-logger.release
-	close(logger.completed)
 }
 
-// TestAuditServiceLogsUserActionsAsynchronously проверяет асинхронную запись действия и ID пользователя.
-func TestAuditServiceLogsUserActionsAsynchronously(t *testing.T) {
-	testCases := []struct {
-		name   string
-		action string
-	}{
-		{name: "создание", action: "CREATE"},
-		{name: "обновление", action: "UPDATE"},
-		{name: "удаление", action: "DELETE"},
+func TestAuditServiceBoundsQueueAndDrainsOnShutdown(t *testing.T) {
+	logger := &blockingAuditLogger{events: make(chan auditEvent, 3), release: make(chan struct{})}
+	var releaseOnce sync.Once
+	releaseLogger := func() { releaseOnce.Do(func() { close(logger.release) }) }
+	defer releaseLogger()
+
+	var dropped atomic.Int64
+	audit, err := services.CreateAuditService(logger, 1, func() { dropped.Add(1) })
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	for _, testCase := range testCases {
-		t.Run(testCase.name, func(t *testing.T) {
-			const userID = 42
-			t.Logf("Проверяется асинхронная запись действия %s для пользователя с ID %d", testCase.action, userID)
+	go audit.LogUserAction(services.AuditActionCreateUser, 1)
+	select {
+	case got := <-logger.events:
+		if got != (auditEvent{action: services.AuditActionCreateUser, userID: 1}) {
+			t.Fatalf("первое событие = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("фоновый обработчик не получил первое событие")
+	}
 
-			logger := &blockingAuditLogger{
-				events:    make(chan auditEvent, 1),
-				release:   make(chan struct{}),
-				completed: make(chan struct{}),
-			}
-			auditService := services.CreateAuditService(logger)
-			serviceCallCompleted := make(chan struct{})
-			go func() {
-				auditService.LogUserAction(testCase.action, userID)
-				close(serviceCallCompleted)
-			}()
+	enqueued := make(chan struct{})
+	go func() {
+		audit.LogUserAction(services.AuditActionUpdateUser, 2)
+		audit.LogUserAction(services.AuditActionDeleteUser, 3)
+		close(enqueued)
+	}()
+	select {
+	case <-enqueued:
+	case <-time.After(time.Second):
+		t.Fatal("запись в очередь заблокировалась")
+	}
+	if got := dropped.Load(); got != 1 {
+		t.Errorf("пропущено %d событий, ожидалось 1", got)
+	}
 
-			select {
-			case <-serviceCallCompleted:
-				t.Log("Вызов сервиса завершился, пока логгер ещё выполнял запись")
-			case <-time.After(time.Second):
-				close(logger.release)
-				<-serviceCallCompleted
-				t.Fatal("вызов сервиса ожидал завершения записи вместо асинхронного запуска")
-			}
+	releaseLogger()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if err := audit.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	audit.LogUserAction(services.AuditActionListUsers, 0)
+	if len(logger.events) != 1 {
+		t.Fatalf("после остановки ожидалось одно записанное событие, получено %d", len(logger.events))
+	}
+	if got := <-logger.events; got != (auditEvent{action: services.AuditActionUpdateUser, userID: 2}) {
+		t.Errorf("второе событие = %+v", got)
+	}
+}
 
-			select {
-			case actualEvent := <-logger.events:
-				if actualEvent.action != testCase.action || actualEvent.userID != userID {
-					close(logger.release)
-					<-logger.completed
-					t.Fatalf("записано событие %+v, ожидалось действие %s и ID %d", actualEvent, testCase.action, userID)
-				}
-				t.Logf("Логгер получил действие %s и ID пользователя %d", actualEvent.action, actualEvent.userID)
-			case <-time.After(time.Second):
-				close(logger.release)
-				t.Fatal("сервис не передал событие логгеру")
-			}
+func TestAuditShutdownStopsWaitingWhenDeadlineExpires(t *testing.T) {
+	logger := &blockingAuditLogger{events: make(chan auditEvent, 1), release: make(chan struct{})}
+	audit, err := services.CreateAuditService(logger, 1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		close(logger.release)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		if err := audit.Shutdown(ctx); err != nil {
+			t.Error(err)
+		}
+	}()
 
-			close(logger.release)
-			select {
-			case <-logger.completed:
-				t.Log("Фоновая запись завершилась после освобождения логгера")
-			case <-time.After(time.Second):
-				t.Fatal("фоновая запись не завершилась")
-			}
-		})
+	audit.LogUserAction(services.AuditActionCreateUser, 1)
+	select {
+	case <-logger.events:
+	case <-time.After(time.Second):
+		t.Fatal("запись в журнал не началась")
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if err := audit.Shutdown(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("ошибка остановки = %v, ожидалось истечение срока", err)
 	}
 }

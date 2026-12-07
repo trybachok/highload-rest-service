@@ -3,20 +3,24 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"highload-rest-service/models"
 	"highload-rest-service/repositories"
 )
 
+const maxUserPageLimit = 100
+
 var (
-	ErrUserNotFound  = errors.New("пользователь не найден")
-	ErrInvalidUserID = errors.New("идентификатор пользователя должен быть положительным")
+	ErrUserNotFound    = errors.New("пользователь не найден")
+	ErrInvalidUserID   = errors.New("идентификатор пользователя должен быть положительным")
+	ErrInvalidUserPage = fmt.Errorf("after_id должен быть неотрицательным целым числом, limit должен быть от 1 до %d", maxUserPageLimit)
 )
 
 // UserService описывает сценарии работы с пользователями, доступные HTTP-слою.
 type UserService interface {
-	// ListUsers возвращает список пользователей.
-	ListUsers(ctx context.Context) ([]models.User, error)
+	// ListUsers возвращает страницу пользователей и курсор следующей страницы, если она есть.
+	ListUsers(ctx context.Context, afterID, limit int) (users []models.User, nextAfterID int, err error)
 	// GetUserByID возвращает пользователя с указанным идентификатором.
 	GetUserByID(ctx context.Context, userID int) (models.User, error)
 	// CreateUser проверяет данные и создаёт пользователя.
@@ -40,13 +44,19 @@ func CreateUserService(userRepository repositories.UserRepository, auditService 
 	}
 }
 
-func (service *userService) ListUsers(ctx context.Context) ([]models.User, error) {
-	users, err := service.userRepository.ListUsers(ctx)
+func (service *userService) ListUsers(ctx context.Context, afterID, limit int) ([]models.User, int, error) {
+	if afterID < 0 || limit < 1 || limit > maxUserPageLimit {
+		return nil, 0, ErrInvalidUserPage
+	}
+	users, err := service.userRepository.ListUsers(ctx, afterID, limit+1)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	service.auditService.LogUserAction(AuditActionListUsers, 0)
-	return users, nil
+	if len(users) > limit {
+		return users[:limit], users[limit-1].ID, nil
+	}
+	return users, 0, nil
 }
 
 func (service *userService) GetUserByID(ctx context.Context, userID int) (models.User, error) {

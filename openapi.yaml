@@ -5,8 +5,10 @@ info:
   description: >-
     Контракт HTTP API микросервиса для получения списка пользователей,
     получения пользователя по идентификатору, создания, обновления и удаления.
-    Параметры запроса не предусмотрены; их передача приводит к ответу 400.
-    После проверки токена неизвестный путь возвращает 404, неподдерживаемый метод существующего пути 405.
+    Параметры запроса поддерживаются только для GET /api/users.
+    Неизвестные, повторяющиеся или недопустимые параметры приводят к ответу 400.
+    После проверки токена неизвестный путь возвращает 404, 
+    неподдерживаемый метод существующего пути 405.
 servers:
   - url: http://localhost:{port}
     description: Адрес локально запущенного сервиса
@@ -20,15 +22,39 @@ paths:
   /api/users:
     get:
       operationId: listUsers
-      summary: Получить список пользователей
-      description: Возвращает всех сохраненных пользователей в порядке возрастания идентификатора
+      summary: Получить страницу пользователей
+      description: Возвращает страницу в порядке возрастания идентификатора. Для последней и пустой страницы заголовок Link отсутствует.
+      parameters:
+        - name: after_id
+          in: query
+          description: Идентификатор последнего пользователя предыдущей страницы. Ноль означает начало списка.
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          description: Максимальное число пользователей на странице.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
       responses:
         '200':
-          description: Список пользователей успешно получен
+          description: Страница пользователей успешно получена
+          headers:
+            Link:
+              description: Ссылка на следующую страницу с отношением next, если после текущей страницы есть записи.
+              schema:
+                type: string
+                example: '</api/users?after_id=50&limit=50>; rel="next"'
           content:
             application/json:
               schema:
                 type: array
+                maxItems: 100
                 items:
                   $ref: '#/components/schemas/User'
         '401':
@@ -286,7 +312,7 @@ components:
             type: string
             example: превышен лимит запросов
     BadRequest:
-      description: Запрос содержит некорректный ID, JSON или значения полей
+      description: Запрос содержит некорректный ID, параметры запроса, JSON или значения полей
       content:
         application/json:
           schema:

@@ -31,10 +31,15 @@ var (
 		Name: "async_error_events_dropped_total",
 		Help: "Количество HTTP-ошибок, не помещённых в очередь фоновой обработки.",
 	})
+
+	auditEventsDroppedTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "audit_events_dropped_total",
+		Help: "Количество событий аудита, пропущенных при переполнении очереди.",
+	})
 )
 
 func init() {
-	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration, httpErrorsTotal, asyncErrorEventsDroppedTotal)
+	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration, httpErrorsTotal, asyncErrorEventsDroppedTotal, auditEventsDroppedTotal)
 }
 
 // RegisterRoutes подключает сбор метрик и HTTP-эндпоинт Prometheus.
@@ -46,6 +51,11 @@ func RegisterRoutes(router *mux.Router) {
 // RecordAsyncErrorDropped увеличивает счётчик переполнения очереди фоновой обработки.
 func RecordAsyncErrorDropped() {
 	asyncErrorEventsDroppedTotal.Inc()
+}
+
+// RecordAuditEventDropped увеличивает счётчик переполнения очереди аудита.
+func RecordAuditEventDropped() {
+	auditEventsDroppedTotal.Inc()
 }
 
 func prometheusMiddleware(next http.Handler) http.Handler {

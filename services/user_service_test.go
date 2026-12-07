@@ -14,6 +14,8 @@ import (
 type userRepositoryStub struct {
 	usersToList          []models.User
 	listUsersError       error
+	listAfterID          int
+	listLimit            int
 	storedUser           models.User
 	requestedUserID      int
 	getUserByIDCallCount int
@@ -56,7 +58,9 @@ func (repository *userRepositoryStub) GetUserByID(_ context.Context, userID int)
 	return repository.storedUser, nil
 }
 
-func (repository *userRepositoryStub) ListUsers(context.Context) ([]models.User, error) {
+func (repository *userRepositoryStub) ListUsers(_ context.Context, afterID, limit int) ([]models.User, error) {
+	repository.listAfterID = afterID
+	repository.listLimit = limit
 	return repository.usersToList, repository.listUsersError
 }
 func (repository *userRepositoryStub) CreateUser(_ context.Context, user models.User) (models.User, error) {
@@ -95,19 +99,22 @@ func (repository *userRepositoryStub) DeleteUser(_ context.Context, userID int) 
 
 // TestListUsers проверяет успешное получение списка пользователей через сервис.
 func TestListUsers(t *testing.T) {
-	t.Log("Проверяется получение полного списка пользователей через сервис")
+	t.Log("Проверяется получение последней страницы пользователей через сервис")
 	expectedUsers := []models.User{
 		{ID: 1, Name: "Анна Иванова", Email: "anna.ivanova@example.com"},
 		{ID: 2, Name: "Иван Петров", Email: "ivan.petrov@example.com"},
 	}
 	userService := createUserServiceForTest(&userRepositoryStub{usersToList: expectedUsers})
 
-	actualUsers, err := userService.ListUsers(context.Background())
+	actualUsers, nextAfterID, err := userService.ListUsers(context.Background(), 0, 2)
 	if err != nil {
 		t.Fatalf("ошибка получения списка пользователей: %v", err)
 	}
 	if len(actualUsers) != len(expectedUsers) {
 		t.Fatalf("получено пользователей: %d, ожидалось: %d", len(actualUsers), len(expectedUsers))
+	}
+	if nextAfterID != 0 {
+		t.Fatalf("на последней странице курсор = %d, ожидался 0", nextAfterID)
 	}
 	for index, expectedUser := range expectedUsers {
 		if actualUsers[index] != expectedUser {
@@ -117,13 +124,42 @@ func TestListUsers(t *testing.T) {
 	t.Logf("Сервис вернул %d пользователей; ID: %d, %d", len(actualUsers), actualUsers[0].ID, actualUsers[1].ID)
 }
 
+func TestListUsersReturnsNextCursor(t *testing.T) {
+	repository := &userRepositoryStub{usersToList: []models.User{{ID: 8}, {ID: 10}}}
+	userService := createUserServiceForTest(repository)
+
+	users, nextAfterID, err := userService.ListUsers(t.Context(), 7, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 1 || users[0].ID != 8 || nextAfterID != 8 {
+		t.Fatalf("страница = %+v, курсор = %d, ожидались ID 8 и курсор 8", users, nextAfterID)
+	}
+	if repository.listAfterID != 7 || repository.listLimit != 2 {
+		t.Fatalf("репозиторий получил курсор %d и лимит %d, ожидались 7 и 2",
+			repository.listAfterID, repository.listLimit)
+	}
+}
+
+func TestListUsersRejectsInvalidLimitBeforeQuery(t *testing.T) {
+	repository := &userRepositoryStub{}
+	userService := createUserServiceForTest(repository)
+
+	for _, limit := range []int{0, -1, 101} {
+		_, _, err := userService.ListUsers(t.Context(), 0, limit)
+		if !errors.Is(err, services.ErrInvalidUserPage) || repository.listLimit != 0 {
+			t.Fatalf("для лимита %d ожидалась ошибка валидации без запроса к хранилищу", limit)
+		}
+	}
+}
+
 // TestListUsersReturnsRepositoryError проверяет возврат ошибки хранилища при получении списка.
 func TestListUsersReturnsRepositoryError(t *testing.T) {
 	t.Log("Проверяется возврат вызывающему коду ошибки хранилища при получении списка пользователей")
 	expectedError := errors.New("ошибка чтения списка пользователей")
 	userService := createUserServiceForTest(&userRepositoryStub{listUsersError: expectedError})
 
-	_, err := userService.ListUsers(context.Background())
+	_, _, err := userService.ListUsers(context.Background(), 0, 50)
 	if !errors.Is(err, expectedError) {
 		t.Fatalf("ошибка получения списка пользователей = %v, ожидалась ошибка хранилища %v", err, expectedError)
 	}
@@ -143,7 +179,7 @@ func TestUserServiceLogsSuccessfulCrudActions(t *testing.T) {
 	auditRecorder := &recordingAuditService{}
 	userService := services.CreateUserService(userRepository, auditRecorder)
 
-	if _, err := userService.ListUsers(context.Background()); err != nil {
+	if _, _, err := userService.ListUsers(context.Background(), 0, 50); err != nil {
 		t.Fatalf("ошибка получения списка пользователей: %v", err)
 	}
 	if _, err := userService.GetUserByID(context.Background(), existingUserID); err != nil {
@@ -198,7 +234,7 @@ func TestUserServiceDoesNotLogFailedCrudActions(t *testing.T) {
 			name:       "ошибка получения списка",
 			repository: &userRepositoryStub{listUsersError: storageError},
 			perform: func(userService services.UserService) error {
-				_, err := userService.ListUsers(context.Background())
+				_, _, err := userService.ListUsers(context.Background(), 0, 50)
 				return err
 			},
 		},

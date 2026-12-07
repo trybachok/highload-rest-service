@@ -8,8 +8,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	// Встраивает данные часовых поясов для минимального Docker-образа.
 	_ "time/tzdata"
@@ -21,6 +23,11 @@ import (
 	"highload-rest-service/utils"
 
 	"github.com/gorilla/mux"
+)
+
+const (
+	backgroundQueueCapacity = 1024
+	shutdownTimeout         = 35 * time.Second
 )
 
 type applicationConfig struct {
@@ -36,12 +43,22 @@ type applicationConfig struct {
 }
 
 func main() {
-	if err := run(); err != nil {
+	stopContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	stopForcedExit := context.AfterFunc(stopContext, func() {
+		stopSignals()
+		// Ограничивает остановку, даже если вывод журнала или закрытие SQLite заблокированы.
+		time.Sleep(shutdownTimeout)
+		os.Exit(1)
+	})
+	defer stopForcedExit()
+
+	if err := run(stopContext); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run() (runError error) {
+func run(stopContext context.Context) (runError error) {
 	config, err := loadApplicationConfig()
 	if err != nil {
 		return err
@@ -51,7 +68,7 @@ func run() (runError error) {
 		return err
 	}
 
-	userRepository, closeRepository, err := openUserRepository(context.Background(), config)
+	userRepository, closeRepository, err := openUserRepository(stopContext, config)
 	if err != nil {
 		return err
 	}
@@ -61,19 +78,20 @@ func run() (runError error) {
 		}
 	}()
 
-	auditLogger := utils.NewUserActionLogger()
-	auditService := services.CreateAuditService(auditLogger)
-	userService := services.CreateUserService(userRepository, auditService)
-	userHandler := handlers.CreateUserHandler(userService)
-	asyncErrorService, err := services.CreateAsyncErrorService(utils.NewHTTPErrorLogger(), 1024, metrics.RecordAsyncErrorDropped)
-	if err != nil {
-		return fmt.Errorf("не удалось создать фоновый обработчик HTTP-ошибок: %w", err)
-	}
-	defer asyncErrorService.Close()
 	rateLimiter, err := utils.CreateRateLimiter(config.rateLimitRPS)
 	if err != nil {
 		return fmt.Errorf("не удалось создать ограничитель запросов: %w", err)
 	}
+	auditService, err := services.CreateAuditService(utils.NewUserActionLogger(), backgroundQueueCapacity, metrics.RecordAuditEventDropped)
+	if err != nil {
+		return fmt.Errorf("не удалось создать сервис аудита: %w", err)
+	}
+	asyncErrorService, err := services.CreateAsyncErrorService(utils.NewHTTPErrorLogger(), backgroundQueueCapacity, metrics.RecordAsyncErrorDropped)
+	if err != nil {
+		return fmt.Errorf("не удалось создать фоновый обработчик HTTP-ошибок: %w", err)
+	}
+	userService := services.CreateUserService(userRepository, auditService)
+	userHandler := handlers.CreateUserHandler(userService)
 
 	router := mux.NewRouter()
 	router.Use(utils.HTTPRequestLoggingMiddleware(asyncErrorService.HandleHTTPError))
@@ -87,10 +105,24 @@ func run() (runError error) {
 
 	server := newHTTPServer(net.JoinHostPort(config.host, strconv.Itoa(config.port)), bearerAuth(router))
 	log.Printf("HTTP-сервер запущен на %s", server.Addr)
-	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		return err
+	serverDone := make(chan error, 1)
+	go func() { serverDone <- server.ListenAndServe() }()
+
+	var serverError error
+	select {
+	case serverError = <-serverDone:
+	case <-stopContext.Done():
 	}
-	return nil
+
+	shutdownContext, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancelShutdown()
+	shutdownError := server.Shutdown(shutdownContext)
+	if shutdownError != nil {
+		shutdownError = errors.Join(shutdownError, server.Close())
+	}
+	auditError := auditService.Shutdown(shutdownContext)
+	httpError := asyncErrorService.Shutdown(shutdownContext)
+	return errors.Join(serverError, shutdownError, auditError, httpError)
 }
 
 func newHTTPServer(address string, handler http.Handler) *http.Server {

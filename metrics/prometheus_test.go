@@ -47,6 +47,7 @@ func TestPrometheusEndpointExposesRequestRateAndLatency(t *testing.T) {
 		t.Fatalf("HTTP-статус ограничения = %d, ожидался %d", rateLimitResponse.Code, http.StatusTooManyRequests)
 	}
 	metrics.RecordAsyncErrorDropped()
+	metrics.RecordAuditEventDropped()
 
 	metricsRequest := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	metricsResponse := httptest.NewRecorder()
@@ -73,6 +74,9 @@ func TestPrometheusEndpointExposesRequestRateAndLatency(t *testing.T) {
 	}
 	if !strings.Contains(metricsBody, "async_error_events_dropped_total 1") {
 		t.Error("в выдаче отсутствует счётчик событий ошибок, не помещённых в очередь")
+	}
+	if !strings.Contains(metricsBody, "audit_events_dropped_total 1") {
+		t.Error("в выдаче отсутствует счётчик пропущенных событий аудита")
 	}
 	if strings.Contains(metricsBody, `endpoint="/metrics",method="GET"`) {
 		t.Error("запрос к /metrics не должен учитываться в собственном счётчике")

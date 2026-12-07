@@ -44,7 +44,7 @@ func TestSQLiteUserRepositoryPersistsUsers(t *testing.T) {
 		t.Logf("Пользователь прочитан по ID %d; данные совпали", createdUser.ID)
 	}
 
-	users, err := repository.ListUsers(ctx)
+	users, err := repository.ListUsers(ctx, 0, 50)
 	if err != nil {
 		t.Fatalf("не удалось получить список пользователей: %v", err)
 	}
@@ -77,6 +77,36 @@ func TestSQLiteUserRepositoryPersistsUsers(t *testing.T) {
 	}
 	if !t.Failed() {
 		t.Logf("Пользователь с ID %d удалён и больше не находится", createdUser.ID)
+	}
+}
+
+func TestSQLiteListUsersLimitsRowsAfterCursor(t *testing.T) {
+	ctx := t.Context()
+	repository, err := repositories.OpenSQLiteUserRepository(ctx, testSQLiteConfig(filepath.Join(t.TempDir(), "users.sqlite")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer repository.Close()
+
+	var createdUsers []models.User
+	for range 4 {
+		user, err := repository.CreateUser(ctx, models.User{Name: "Анна", Email: "anna@example.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		createdUsers = append(createdUsers, user)
+	}
+
+	users, err := repository.ListUsers(ctx, createdUsers[0].ID, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(users) != 2 || users[0] != createdUsers[1] || users[1] != createdUsers[2] {
+		t.Fatalf("получены пользователи %+v, ожидались %+v", users, createdUsers[1:3])
+	}
+
+	if _, err := repository.ListUsers(ctx, 0, -1); err == nil {
+		t.Fatal("SQLite получает только положительный лимит")
 	}
 }
 

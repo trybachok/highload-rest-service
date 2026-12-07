@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -17,7 +19,10 @@ import (
 	"github.com/gorilla/mux"
 )
 
-const maximumUserRequestBodyBytes = 1 << 20
+const (
+	maximumUserRequestBodyBytes = 1 << 20
+	defaultUserPageLimit        = 50
+)
 
 // UserHandler преобразует HTTP-запросы в вызовы операций сервиса пользователей.
 type UserHandler struct {
@@ -52,15 +57,47 @@ func (handler UserHandler) RegisterRoutes(router *mux.Router) {
 }
 
 func (handler UserHandler) listUsers(w http.ResponseWriter, r *http.Request) {
-	if !rejectUnexpectedQueryParameters(w, r) {
+	afterID, limit, err := parseUserPage(r.URL.RawQuery)
+	if err != nil {
+		writeAPIError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	users, err := handler.users.ListUsers(r.Context())
+	users, nextAfterID, err := handler.users.ListUsers(r.Context(), afterID, limit)
 	if err != nil {
-		writeAPIError(w, http.StatusInternalServerError, "Не удалось получить список пользователей.")
+		if errors.Is(err, services.ErrInvalidUserPage) {
+			writeAPIError(w, http.StatusBadRequest, err.Error())
+		} else {
+			writeAPIError(w, http.StatusInternalServerError, "Не удалось получить список пользователей.")
+		}
 		return
+	}
+	if nextAfterID != 0 {
+		w.Header().Set("Link", fmt.Sprintf(`</api/users?after_id=%d&limit=%d>; rel="next"`, nextAfterID, limit))
 	}
 	writeJSON(w, http.StatusOK, users)
+}
+
+func parseUserPage(rawQuery string) (afterID, limit int, err error) {
+	query, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return 0, 0, errors.New("Некорректная строка параметров запроса.")
+	}
+	limit = defaultUserPageLimit
+	for name, values := range query {
+		if (name != "after_id" && name != "limit") || len(values) != 1 {
+			return 0, 0, errors.New("Допустимы только параметры after_id и limit без повторов.")
+		}
+		value, err := strconv.ParseUint(values[0], 10, strconv.IntSize-1)
+		if err != nil {
+			return 0, 0, fmt.Errorf("параметр %s должен быть неотрицательным целым числом", name)
+		}
+		if name == "limit" {
+			limit = int(value)
+		} else {
+			afterID = int(value)
+		}
+	}
+	return afterID, limit, nil
 }
 
 func (handler UserHandler) getUserByID(w http.ResponseWriter, r *http.Request) {
