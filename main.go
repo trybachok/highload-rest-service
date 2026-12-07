@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 	// Встраивает данные часовых поясов для минимального Docker-образа.
 	_ "time/tzdata"
 
@@ -84,16 +85,24 @@ func run() (runError error) {
 		_, _ = w.Write([]byte("ok\n"))
 	}).Methods(http.MethodGet)
 
-	server := &http.Server{
-		Addr:                         net.JoinHostPort(config.host, strconv.Itoa(config.port)),
-		Handler:                      bearerAuth(router),
-		DisableGeneralOptionsHandler: true,
-	}
+	server := newHTTPServer(net.JoinHostPort(config.host, strconv.Itoa(config.port)), bearerAuth(router))
 	log.Printf("HTTP-сервер запущен на %s", server.Addr)
 	if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+func newHTTPServer(address string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:                         address,
+		Handler:                      handler,
+		DisableGeneralOptionsHandler: true,
+		ReadHeaderTimeout:            5 * time.Second,
+		ReadTimeout:                  15 * time.Second,
+		WriteTimeout:                 30 * time.Second,
+		IdleTimeout:                  60 * time.Second,
+	}
 }
 
 func loadApplicationConfig() (applicationConfig, error) {
